@@ -272,6 +272,8 @@ export class ArabicCopywriter {
       ? (brandOpt as unknown as BrandConfig)
       : buildBrandConfigFromTenant(brandOpt as TenantBrandSource | null | undefined));
     assertTenantBrandExclusive(brandOpt as TenantBrandSource | BrandConfig | null | undefined, brand);
+    // Compute locale once for consistent use throughout this function
+    const isArLocale = isArabicLocale(brand);
     const variant: CopyVariant = options.variant ?? 1;
     const ctaIndex = (options.ctaIndex ?? variant - 1) % (isArLocale ? 2 : 2);
     const hasPhone = Boolean(brand.contact.phone.trim());
