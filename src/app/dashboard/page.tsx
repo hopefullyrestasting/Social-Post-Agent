@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, useCallback } from "react";
 import GeneratedCreativesGallery, {
   type GalleryCampaign,
   type GalleryCreative,
@@ -66,6 +66,19 @@ type ProductPatch = { name_arabic?: string; price?: number | null; sales_line?: 
 const DEFAULT_COUNT = 5;
 const MAX_COUNT = 100;
 const subscribeToAccessKey = () => () => {};
+const [activeTab, setActiveTab] = useState<"library" | "generation" | "creatives" | "brand">("library");
+const [enlargeImage, setEnlargeImage] = useState<string | null>(null);
+const enlargeModalRef = useRef<HTMLDivElement>(null);
+function openEnlargeModal(src: string, caption: string) {
+  setEnlargeImage(src);
+  enlargeModalRef.current?.classList.remove("hidden");
+  enlargeModalRef.current?.classList.add("flex");
+}
+function closeEnlargeModal() {
+  setEnlargeImage(null);
+  enlargeModalRef.current?.classList.add("hidden");
+  enlargeModalRef.current?.classList.remove("flex");
+}
 const serverAccessKey = () => "";
 
 async function readJson<T>(response: Response): Promise<T & { success?: boolean }> {
@@ -267,7 +280,7 @@ export default function DashboardPage() {
           <section className="overflow-hidden rounded-2xl border-2 border-[#2563EB] bg-[#1D4ED8] shadow-sm" aria-labelledby="top-creatives-heading">
             <div className="flex items-center justify-between gap-3 px-4 py-3 text-white"><div><h2 id="top-creatives-heading" className="text-lg font-black">{text("generatedCreativesTitle")}</h2><p className="text-xs text-blue-100">{topCreatives.length} {text("generatedCount")}</p></div><button type="button" onClick={() => document.getElementById("full-creatives-gallery")?.scrollIntoView({ behavior: "smooth", block: "start" })} className="rounded-lg bg-white px-3 py-2 text-xs font-black text-[#1D4ED8]">{text("viewAllCreatives")}</button></div>
             <div className="flex gap-3 overflow-x-auto bg-blue-950/10 p-3" dir="ltr">
-              {topCreatives.map((creative) => { const src = previewSrc(creative); return <article key={creative.id} className="w-[112px] shrink-0 overflow-hidden rounded-xl border border-white/40 bg-white p-1.5 sm:w-[132px]"><div className="aspect-[9/16] overflow-hidden rounded-lg bg-blue-50">{src ? <Image src={src} alt={creative.product_name_arabic || text("creativeProductFallback")} width={132} height={235} unoptimized className="h-full w-full object-contain" /> : <div className="flex h-full items-center justify-center text-xs text-slate-400">—</div>}</div><button type="button" disabled={!src} onClick={() => src && void downloadCreativePng({ id: creative.id, product_id: creative.product_id, product_name_arabic: creative.product_name_arabic ?? null, variant_number: creative.variant_number ?? null, image_url: creative.image_url ?? null, svg: creative.svg ?? null })} className="mt-1.5 w-full rounded-md bg-[#2563EB] px-1 py-1.5 text-[10px] font-bold text-white disabled:opacity-50">{text("downloadImage")}</button></article>; })}
+              {topCreatives.map((creative) => { const src = previewSrc(creative); return <article key={creative.id} className="w-[112px] shrink-0 overflow-hidden rounded-xl border border-white/40 bg-white p-1.5 sm:w-[132px]"><div className="aspect-[9/16] overflow-hidden rounded-lg bg-blue-50">{src ? <Image src={src} alt={creative.product_name_arabic || text("creativeProductFallback")} width={132} height={235} unoptimized className="h-full w-full object-contain" onClick={() => src && openEnlargeModal(src, creative.product_name_arabic || text("creativeProductFallback"))} /> : <div className="flex h-full items-center justify-center text-xs text-slate-400">—</div>}</div><button type="button" disabled={!src} onClick={() => src && void downloadCreativePng({ id: creative.id, product_id: creative.product_id, product_name_arabic: creative.product_name_arabic ?? null, variant_number: creative.variant_number ?? null, image_url: creative.image_url ?? null, svg: creative.svg ?? null })} className="mt-1.5 w-full rounded-md bg-[#2563EB] px-1 py-1.5 text-[10px] font-bold text-white disabled:opacity-50">{text("downloadImage")}</button></article>; })}
             </div>
           </section>
         ) : null}
@@ -302,16 +315,40 @@ export default function DashboardPage() {
 
           <section className="rounded-2xl border border-blue-100 bg-white p-5 shadow-sm">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-black">{selectedProduct ? text("selectedProduct") : text("products")}</h2><p className="text-sm text-slate-500">{selectedProduct ? selectedProduct.name_arabic : text("productsHint")}</p></div><div className="flex flex-wrap items-center gap-2"><label className="flex items-center gap-2 text-sm font-semibold">{text("count")}<input type="number" min={1} max={MAX_COUNT} value={customCount} onChange={(event) => setCustomCount(Math.max(1, Math.min(MAX_COUNT, Number(event.target.value) || 1)))} className="w-20 rounded-lg border border-blue-200 px-2 py-1" /></label><button type="button" disabled={generating || needsBrandSetup} onClick={() => void generateAndDownload({ mode: "basic", count: customCount })} className="rounded-lg bg-[#1D4ED8] px-4 py-2 text-sm font-bold text-white transition hover:bg-[#1E40AF] disabled:opacity-50">{generating ? text("generating") : text("generateNext")}</button></div></div>
-            {selectedProduct ? <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm font-semibold sm:col-span-2">{text("productName")}<input dir="auto" defaultValue={selectedProduct.name_arabic} onBlur={(event) => { const value = event.target.value.trim(); if (value && value !== selectedProduct.name_arabic) void saveProductField(selectedProduct, { name_arabic: value }); }} className="mt-1 w-full rounded-lg border border-blue-200 px-3 py-2 font-bold" /></label><label className="text-sm font-semibold">{text("salesLine")}<input dir="auto" defaultValue={selectedProduct.sales_line ?? ""} onBlur={(event) => { const value = event.target.value.trim(); if (value !== (selectedProduct.sales_line ?? "")) void saveProductField(selectedProduct, { sales_line: value }); }} className="mt-1 w-full rounded-lg border border-blue-200 px-3 py-2 text-sm" /></label><label className="text-sm font-semibold">{text("price")}<input dir="ltr" type="number" min={0} defaultValue={selectedProduct.price ?? ""} onBlur={(event) => { const value = event.target.value; const nextPrice = value === "" ? null : Number(value); if (nextPrice !== selectedProduct.price) void saveProductField(selectedProduct, { price: nextPrice }); }} className="mt-1 w-full rounded-lg border border-blue-200 px-3 py-2 text-sm" /></label><label className="text-sm font-semibold sm:col-span-2">{text("offer")}<input dir="auto" defaultValue={selectedProduct.offer_text ?? ""} onBlur={(event) => { const value = event.target.value.trim() || null; if (value !== (selectedProduct.offer_text ?? null)) void saveProductField(selectedProduct, { offer_text: value }); }} className="mt-1 w-full rounded-lg border border-blue-200 px-3 py-2 text-sm" /></label><button type="button" disabled={generating || needsBrandSetup} onClick={() => void generateAndDownload({ mode: "basic", productIds: [selectedProduct.id] })} className="rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-bold text-white sm:col-span-2 disabled:opacity-50">{text("generateAgain")}</button></div> : <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed border-blue-200 bg-blue-50/40 p-6 text-center text-sm text-slate-600">{text("selectProductPrompt")}</div>}
+            {selectedProduct ? <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm font-semibold sm:col-span-2">{text("productName")}<input dir="auto" defaultValue={selectedProduct.name_arabic} onBlur={(event) => { const value = event.target.value.trim(); if (value && value !== selectedProduct.name_arabic) void saveProductField(selectedProduct, { name_arabic: value }); }} className="mt-1 w-full rounded-lg border border-blue-200 px-3 py-2 font-bold" /></label><label className="text-sm font-semibold">{text("salesLine")}<input dir="auto" defaultValue={selectedProduct.sales_line ?? ""} onBlur={(event) => { const value = event.target.value.trim(); if (value !== (selectedProduct.sales_line ?? "")) void saveProductField(selectedProduct, { sales_line: value }); }} className="mt-1 w-full rounded-lg border border-blue-200 px-3 py-2 text-sm" /></label><label className="text-sm font-semibold">{text("price")}<input dir="ltr" type="number" min={0} defaultValue={selectedProduct.price ?? ""} onBlur={(event) => { const value = event.target.value; const nextPrice = value === "" ? null : Number(value); if (nextPrice !== selectedProduct.price) void saveProductField(selectedProduct, { price: nextPrice }); }} className="mt-1 w-full rounded-lg border border-blue-200 px-3 py-2 text-sm" /></label><label className="text-sm font-semibold sm:col-span-2">{text("offer")}<input dir="auto" defaultValue={selectedProduct.offer_text ?? ""} onBlur={(event) => { const value = event.target.value.trim() || null; if (value !== (selectedProduct.offer_text ?? null)) void saveProductField(selectedProduct, { offer_text: value }); }} className="mt-1 w-full rounded-lg border border-blue-200 px-3 py-2 text-sm" /></label><button onRefresh={onRefresh} type="button" disabled={generating || needsBrandSetup} onClick={() => void generateAndDownload({ mode: "basic", productIds: [selectedProduct.id] })} className="rounded-lg bg-[#2563EB] px-4 py-2 text-sm font-bold text-white sm:col-span-2 disabled:opacity-50">{text("generateAgain")}</button></div> : <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed border-blue-200 bg-blue-50/40 p-6 text-center text-sm text-slate-600">{text("selectProductPrompt")}</div>}
 
             {progress.phase !== "idle" ? <div role="status" aria-live="polite" className={`mt-4 rounded-lg border p-3 text-sm ${progress.phase === "busy" ? "border-amber-200 bg-amber-50 text-amber-900" : progress.phase === "complete" ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-blue-200 bg-blue-50 text-blue-900"}`}><div className="flex flex-wrap items-center justify-between gap-2"><span>{progress.phase === "preparing" || progress.phase === "running" ? <span aria-hidden="true" className="me-2 inline-block h-3 w-3 animate-spin rounded-full border-2 border-current border-t-transparent align-middle" /> : null}{progress.detail}</span>{progress.phase === "busy" && retryBody ? <button type="button" disabled={generating} onClick={() => void generateAndDownload(retryBody, true)} className="rounded-md border border-amber-400 px-2 py-1 text-xs font-bold disabled:opacity-50">{text("retryGeneration")}</button> : null}</div>{progress.phase === "running" ? <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-blue-100"><div className="h-full w-1/3 animate-pulse rounded-full bg-[#1D4ED8]" /></div> : null}</div> : null}
             {notice ? <p role="status" className="mt-4 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">{notice}</p> : null}{error || loadError ? <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error || loadError}</p> : null}
           </section>
         </section>
 
-        <div id="full-creatives-gallery"><GeneratedCreativesGallery campaigns={campaigns} products={products} language={language} loading={galleryLoading} error={galleryError} onRefresh={() => setRefreshKey((value) => value + 1)} /></div>
-
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-blue-100 py-6 text-xs text-slate-500"><p className="flex items-center gap-2"><IDMark small /> {IDESIGN_STUDIO_CONFIG.productName} {IDESIGN_STUDIO_CONFIG.tagline}</p><p className="flex flex-wrap gap-3"><a href={IDESIGN_STUDIO_CONFIG.websiteUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.websiteLabel}</a><a href={IDESIGN_STUDIO_CONFIG.emailUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.email}</a><a href={IDESIGN_STUDIO_CONFIG.whatsappUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.phoneLabel}</a></p></footer>
+
+        {/* Enlarge Preview Modal */}
+        {enlargeImage && (
+          <div
+            ref={enlargeModalRef}
+            className="fixed inset-0 z-50 hidden items-center justify-center bg-black/60"
+          >
+            <button
+              type="button"
+              onClick={closeEnlargeModal}
+              className="absolute top-4 right-4 text-white text-2xl focus:outline-none"
+            >
+              &times;
+            </button>
+            <div className="relative">
+              <Image
+                src={enlargeImage}
+                alt="Enlarged creative preview"
+                width={1200}
+                height={2133}
+                className="relative max-w-full max-h-full object-contain rounded-lg border border-white/20"
+              />
+            </div>
+          </div>
+        )}
+
       </div>
     </main>
   );
