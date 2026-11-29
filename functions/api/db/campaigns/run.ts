@@ -1272,6 +1272,20 @@ async function handleBasic(
 }
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+  if (!env.DB) {
+    return noStore(
+      {
+        success: false,
+        code: "database_unavailable",
+        error: "Campaign generation is temporarily unavailable.",
+        retryable: true,
+        retry_after_seconds: 30,
+      },
+      503,
+      { "Retry-After": "30" },
+    );
+  }
+
   const scope = await resolveTenantScope(request, env);
   if (!scope.ok) return scope.response;
 
@@ -1371,9 +1385,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return response;
   } catch (error) {
     console.error("Failed to run daily campaign batch.", error);
-    return Response.json(
-      { success: false, error: "Unable to run the daily campaign batch." },
-      { status: 500 },
+    return noStore(
+      {
+        success: false,
+        code: "campaign_generation_failed",
+        error: "Unable to run the daily campaign batch.",
+      },
+      500,
     );
   } finally {
     if (scope.tenantId && leaseUntil) {

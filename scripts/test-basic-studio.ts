@@ -449,6 +449,40 @@ function testDesignLibraryContract() {
   assert.match(ltrOverlay, /direction="ltr" unicode-bidi="plaintext"/);
 }
 
+async function testServiceUnavailableResponses() {
+  const response = await runCampaign({
+    request: new Request("https://example.test/api/db/campaigns/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "basic", count: 1 }),
+    }),
+    env: {},
+  } as unknown as Parameters<typeof runCampaign>[0]);
+  const body = await json(response);
+  assert.equal(response.status, 503);
+  assert.equal(body.success, false);
+  assert.equal(body.code, "database_unavailable");
+  assert.equal(body.retryable, true);
+  assert.equal(body.retry_after_seconds, 30);
+  assert.equal(response.headers.get("Retry-After"), "30");
+  assert.match(response.headers.get("Cache-Control") ?? "", /no-store/);
+
+  const headers = read("public/_headers");
+  const csp = headers.match(/^Content-Security-Policy:\s*(.+)$/m)?.[1];
+  assert.ok(csp, "Cloudflare Pages must define a CSP");
+  const directives = Object.fromEntries(
+    csp.split(";").map((directive) => {
+      const [name, ...sources] = directive.trim().split(/\s+/);
+      return [name, sources.join(" ")];
+    }),
+  );
+  assert.match(directives["style-src"] ?? "", /https:\/\/fonts\.googleapis\.com/);
+  assert.match(directives["font-src"] ?? "", /https:\/\/fonts\.gstatic\.com/);
+  if (directives["style-src-elem"]) {
+    assert.match(directives["style-src-elem"], /https:\/\/fonts\.googleapis\.com/);
+  }
+}
+
 async function testConditionalMetadata() {
   const product = {
     title: "شامبو العناية الموثّق",
@@ -708,6 +742,7 @@ async function run() {
   await testSequentialNonRepeatingBatches();
   await testSingleProductAndCustomSelection();
   await testAlreadyGeneratedSelection();
+  await testServiceUnavailableResponses();
   testDesignLibraryContract();
   await testConditionalMetadata();
   await testBrandingAndLanguageContract();
