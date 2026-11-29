@@ -140,7 +140,7 @@ function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
 
-function clampWords(text: string, min: number, max: number): string {
+function clampWords(text: string, min: number, max: number, isArLocale: boolean): string {
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return "";
   if (words.length > max) return words.slice(0, max).join(" ");
