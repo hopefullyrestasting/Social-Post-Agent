@@ -376,7 +376,7 @@ function stripWhiteBackgroundFallback(bytes: Uint8Array): Uint8Array {
   return arr;
 }
 
-export const onRequestGet: PagesFunction<RemoveBgEnv> = async ({ request, env }) => {
+export const onRequestGet: PagesFunction<RemoveBgEnv> = async ({ request }) => {
   const url = new URL(request.url);
   const encoded = url.searchParams.get("url");
   if (!encoded) {

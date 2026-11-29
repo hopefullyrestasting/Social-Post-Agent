@@ -23,6 +23,16 @@ export interface ExportCreative {
   image_url?: string | null;
 }
 
+export interface ExportResult {
+  completed: number;
+  failed: number;
+  total: number;
+}
+
+export interface ZipExportOptions {
+  onProgress?: (result: ExportResult) => void;
+}
+
 const WIDTH = 1080;
 const HEIGHT = 1920;
 
@@ -490,17 +500,21 @@ export async function downloadCreativePng(creative: ExportCreative): Promise<voi
 export async function downloadCreativesZip(
   creatives: ExportCreative[],
   zipName = "al-rahma-daily-campaign.zip",
-): Promise<void> {
+  options: ZipExportOptions = {},
+): Promise<ExportResult> {
   const JSZip = (await import("jszip")).default;
   const zip = new JSZip();
 
   let completed = 0;
   let failed = 0;
+  const total = creatives.length;
+  const report = () => options.onProgress?.({ completed, failed, total });
 
   for (const creative of creatives) {
     const svg = getCreativeSvg(creative);
     if (!svg) {
       failed += 1;
+      report();
       continue;
     }
     try {
@@ -509,15 +523,21 @@ export async function downloadCreativesZip(
       completed += 1;
     } catch {
       failed += 1;
-      // skip failed creative; caller can report counts if needed
     }
+    report();
   }
 
-  const archive = await zip.generateAsync({ type: "blob" });
+  if (completed === 0) {
+    throw new Error("تعذر تصدير أي إعلان كصورة PNG.");
+  }
+
+  const archive = await zip.generateAsync({
+    type: "blob",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 },
+  });
   downloadBlob(archive, zipName);
-  
-  // Return stats could be added, but maintaining existing API signature
-  // The UI can report completed/failed counts based on creative count vs zip contents
+  return { completed, failed, total };
 }
 
 export async function getCreativePngDataUrl(creative: ExportCreative): Promise<string | null> {

@@ -654,7 +654,8 @@ async function testGeneratedCreativesContract() {
   assert.ok(dashboard.includes("accessKeyHeaders()"));
   assert.ok(dashboard.includes("setCampaigns("));
   assert.ok(dashboard.includes("galleryLoading"));
-  assert.ok(dashboard.includes("onRefresh="));
+  assert.ok(!dashboard.includes("onRefresh="), "dashboard must not emit invalid onRefresh button attributes");
+  assert.ok(dashboard.includes("ArrowLeft") && dashboard.includes("ArrowRight") && dashboard.includes("Escape"));
   assert.ok(dashboard.includes("generation_rate_limited"));
   assert.ok(dashboard.includes("retryGeneration"));
   assert.ok(dashboard.includes("generationSingleStatus"));

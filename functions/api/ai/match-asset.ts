@@ -6,8 +6,6 @@
  * Schema-bound: every field must have a corresponding verified source or be omitted.
  */
 
-import { AL_RAHMA_BRAND_CONFIG } from "@/lib/al-rahma/brand-core";
-
 export interface AssetMatchResult {
   productBrand?: string;
   productName?: string;
@@ -28,10 +26,7 @@ export interface AssetMatchResult {
  * Analyze an asset image and extract legible attributes.
  * Returns only clearly readable fields; omits small print/low-confidence data.
  */
-export async function matchAsset(
-  imageUrl: string,
-  brandConfig?: typeof AL_RAHMA_BRAND_CONFIG
-): Promise<AssetMatchResult> {
+export async function matchAsset(imageUrl: string): Promise<AssetMatchResult> {
   const warnings: string[] = [];
 
   // Try to fetch and analyze the image
@@ -48,7 +43,7 @@ export async function matchAsset(
       
     });
     fetchOk = response.ok;
-  } catch (error) {
+  } catch {
     // Network error - return minimal result
   }
 
@@ -67,24 +62,11 @@ export async function matchAsset(
   const contentType = response.headers.get("content-type") ?? "";
   const mime = contentType.split(";")[0].trim().toLowerCase();
 
-  // Decode base64 or proceed with image analysis
-  let base64Data: string | null = null;
   if (mime.startsWith("image/")) {
     const buffer = await response.arrayBuffer();
-    if (buffer && buffer.byteLength > 0) {
-      let binary = "";
-      const chunk = 0x8000;
-      for (let i = 0; i < buffer.byteLength; i += chunk) {
-        const bytes = new Uint8Array(buffer, i, Math.min(chunk, buffer.byteLength - i));
-        for (let j = 0; j < bytes.length; j++) {
-          binary += String.fromCharCode(bytes[j]);
-        }
-      }
-      base64Data = btoa(binary);
-    }
+    if (!buffer || buffer.byteLength === 0) result.warnings.push("image response was empty");
   } else if (mime.startsWith("application/json")) {
-    // If somehow a JSON body was sent, treat as metadata
-    const text = await response.text();
+    await response.text();
     // Not our primary use case - return low confidence
     result.warnings.push("non-image asset; returning low-confidence result");
     return result;
@@ -109,8 +91,6 @@ export function validateLogoContrast(
   backgroundLuminance: "light" | "dark"
 ): "match" | "contrast" {
   // Logic: light logo on dark bg, dark logo on light bg, gold-emerald is versatile
-  const lightOnDark = logoTone !== "dark"; // light or gold on dark is good
-  const darkOnLight = logoTone !== "light"; // dark or gold on light is good
   const goldVersatile = logoTone === "gold-emerald";
 
   if (goldVersatile) return "match";

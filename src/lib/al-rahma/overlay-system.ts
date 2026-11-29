@@ -369,34 +369,6 @@ function formatPriceValue(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(2);
 }
 
-/**
- * Returns a font size that fits the given text within maxWidth,
- * using a binary search between min and max font sizes.
- */
-function getFontSizeForWidth(
-  text: string,
-  maxWidth: number,
-  minFontSize: number,
-  maxFontSize: number,
-): number {
-  const charWidthRatio = 0.64; // approximate CSS pixel width per em at 1em font size
-  let lo = minFontSize;
-  let hi = maxFontSize;
-  let best = minFontSize;
-
-  while (lo <= hi) {
-    const fontSize = Math.floor((lo + hi) / 2);
-    const estimatedWidth = Math.max(1, Array.from(text).length * fontSize * charWidthRatio);
-    if (estimatedWidth <= maxWidth) {
-      best = fontSize;
-      lo = fontSize + 1;
-    } else {
-      hi = fontSize - 1;
-    }
-  }
-  return best;
-}
-
 function promoBadge(
   width: number,
   y: number,
@@ -404,7 +376,7 @@ function promoBadge(
   brand: BrandConfig,
   direction: TextDirection,
 ): string {
-  const badgeWidth = Math.min(660, width - 140);
+  const badgeWidth = Math.min(820, width - 140);
   const x = (width - badgeWidth) / 2;
   const height = 120;
   const currency = brand.commercial.currencyLabel;
@@ -431,17 +403,18 @@ function operatorOfferBadge(
   brand: BrandConfig,
   direction: TextDirection,
 ): string {
-  const badgeWidth = Math.min(660, width - 140);
+  const badgeWidth = Math.min(820, width - 140);
   const x = (width - badgeWidth) / 2;
   const height = offerText ? 132 : 96;
   const anchors = commercialBadgeAnchors(badgeWidth, direction);
   const dir = `direction="${direction}" unicode-bidi="plaintext"`;
-  const textWidth = Math.max(1, (badgeWidth - 80) / 2);
+  const priceWidth = Math.max(1, (badgeWidth - 244) / 2);
+  const offerWidth = priceText ? Math.max(1, (badgeWidth - 244) / 2) : Math.max(1, badgeWidth - 56);
   return `
     <g id="operator-offer-badge" data-price="${escapeXml(priceText)}" data-offer="${escapeXml(offerText)}" data-text-direction="${direction}" transform="translate(${x}, ${y})" filter="url(#card-shadow)">
       <rect width="${badgeWidth}" height="${height}" rx="24" fill="#061826" fill-opacity="0.62" stroke="url(#metallic-gold-rim)" stroke-width="2.5" />
-      ${priceText ? `<text x="${anchors.priceX}" y="62" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="46" font-weight="900" fill="url(#headline-gold-gradient)" filter="url(#metallic-text-depth)" text-anchor="${anchors.priceAnchor}" ${dir}${textFitAttributes(priceText, textWidth, 46)}>${escapeXml(priceText)}</text>` : ""}
-      ${offerText ? `<text x="${anchors.offerX}" y="${priceText ? 104 : 64}" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="30" font-weight="700" fill="#F8FAFC" text-anchor="${anchors.offerAnchor}" ${dir}${textFitAttributes(offerText, textWidth, 30)}>${escapeXml(offerText)}</text>` : ""}
+      ${priceText ? `<text x="${anchors.priceX}" y="62" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="46" font-weight="900" fill="url(#headline-gold-gradient)" filter="url(#metallic-text-depth)" text-anchor="${anchors.priceAnchor}" ${dir}${textFitAttributes(priceText, priceWidth, 46)}>${escapeXml(priceText)}</text>` : ""}
+      ${offerText ? `<text x="${priceText ? anchors.offerX : badgeWidth / 2}" y="${priceText ? 104 : 64}" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="30" font-weight="700" fill="#F8FAFC" text-anchor="${priceText ? anchors.offerAnchor : "middle"}" ${dir}${textFitAttributes(offerText, offerWidth, 30)}>${escapeXml(offerText)}</text>` : ""}
     </g>
   `;
 }
@@ -513,7 +486,7 @@ export class OverlaySystem {
     const shouldShowLogo =
       opts.showLogo !== false &&
       (brand.id === AL_RAHMA_BRAND_CONFIG.id || Boolean(brandLogoUrl?.trim()));
-    const badgeWidth = Math.min(660, width - 140);
+    const badgeWidth = Math.min(820, width - 140);
     const badgeX = (width - badgeWidth) / 2;
     const badgeHeight = promotion ? 120 : offerText ? 132 : 96;
     const textHalfWidth = Math.max(1, (badgeWidth - 80) / 2);
