@@ -82,15 +82,27 @@ export interface GeneratedArabicCopy {
   fullPostText: string;
 }
 
-const CTA_TEMPLATES: [string, string] = [
-  "للطلب والاستفسار: اتصل بنا على {{phone}} أو ابعتلنا رسالة على واتساب.",
-  "عايز تعرف تفاصيل أكتر؟ تواصل معنا على {{phone}}.",
-];
+const CTA_TEMPLATES: Record<string, [string, string]> = {
+  ar: [
+    "للطلب والاستفسار: اتصل بنا على {{phone}} أو ابعتلنا رسالة على واتساب.",
+    "عايز يعرف تفاصيل أكتر؟ تواصل معنا على {{phone}}.",
+  ],
+  en: [
+    "To request and inquire: call us at {{phone}} or send us a message on WhatsApp.",
+    "Want to know more details? Contact us at {{phone}}.",
+  ],
+};
 
-const CTA_SHORT_TEMPLATES: [string, string] = [
-  "اطلب عبر واتساب",
-  "تواصل معنا الآن",
-];
+const CTA_SHORT_TEMPLATES: Record<string, [string, string]> = {
+  ar: [
+    "اطلب عبر واتساب",
+    "تواصل معنا الآن",
+  ],
+  en: [
+    "Request via WhatsApp",
+    "Contact us now",
+  ],
+};
 
 function renderTemplate(template: string, brand: BrandConfig): string {
   const values: Record<string, string> = {
@@ -113,6 +125,17 @@ function clean(items: string[] | undefined): string[] {
   );
 }
 
+function isArabicLocale(brand: BrandConfig): boolean {
+  // Detect if the active brand/tenant locale is Arabic based on brand name presence
+  // and configured language. A brand with Arabic brandName indicates Arabic locale.
+  const brandName = (brand.brandName || "").trim();
+  const brandNameEnglish = (brand.brandNameEnglish || "").trim();
+  // If brandName is Arabic (non-ASCII) or brandNameEnglish is used for English locale
+  const isArabicName = /[\u0600-\u06FF]/.test(brandName);
+  const isEnglishName = /^[A-Za-z0-9\s]+$/.test(brandNameEnglish) && brandNameEnglish.length > 0;
+  return isArabicName || (!isEnglishName && !isArabicName ? false : isArabicName);
+}
+
 function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
@@ -124,20 +147,21 @@ function clampWords(text: string, min: number, max: number): string {
   if (words.length >= min) return words.join(" ");
 
   // Pad deterministically with generic commercial words when too short.
-  const fillers = ["من", "مخزن", "منتج", "بجودة", "مميزة", "لك", "الآن", "متاح"];
+  const fillers = isArLocale ? ["من", "مخزن", "منتج", "بجودة", "مميزة", "لك", "الآن", "متاح"] : ["from", "store", "product", "quality", "premium", "for", "now", "available"];
   const result = [...words];
   for (const filler of fillers) {
     if (result.length >= min) break;
     if (!result.includes(filler)) result.push(filler);
   }
   // If still short (unlikely), repeat safe generic tail
-  while (result.length < min) result.push("الآن");
+  while (result.length < min) result.push(isArLocale ? "الآن" : "now");
   return result.slice(0, max).join(" ");
 }
 
-function categoryLabel(category: string): string {
+function categoryLabel(category: string, isArLocale: boolean): string {
   const normalized = (category || "").trim().replaceAll("_", " ");
-  return cleanMarketingText(normalized, "منتجات متنوعة");
+  const fallback = isArLocale ? "Product category" : "منتجات متنوعة";
+  return cleanMarketingText(normalized, fallback);
 }
 
 function deriveSalesCopy(
@@ -150,7 +174,7 @@ function deriveSalesCopy(
   const benefits = clean(product.verifiedBenefits)
     .map((item) => cleanMarketingText(item, ""))
     .filter(Boolean);
-  const category = categoryLabel(product.category);
+  const category = categoryLabel(product.category, isArLocale);
   const name = pickMarketingText(
     [product.badgeText, product.title],
     category,
@@ -160,19 +184,27 @@ function deriveSalesCopy(
     .join(" ");
   const salesLine = cleanMarketingText(resolveSalesLine(product), "");
 
-  const candidates = [
+  const isArLocale = isArabicLocale(brand);
+
+  const candidates: string[] = [
     benefits[0] ?? "",
     benefits[1] ?? benefits[0] ?? "",
     salesLine,
-    `جودة ${category} مميزة`,
-    `${name} ${category}`.trim(),
-    `عناية مميزة من ${brand.brandName}`,
-  ]
-    .map((item) => item.trim())
-    .filter(Boolean);
+  ];
 
-  const picked = candidates[variant - 1] ?? candidates[0] ?? `جودة ${category} مميزة`;
-  return clampWords(picked, 4, 8);
+  // Add locale-appropriate fallback candidates
+  if (isArLocale) {
+    candidates.push(`جودة ${category} مميزة`);
+    candidates.push(`عناية مميزة من ${brand.brandName}`);
+  } else {
+    candidates.push(`Quality ${category} Premium`);
+    candidates.push(`Premium care from ${brand.brandNameEnglish || brand.brandName}`);
+  }
+
+  candidates.push(`${name} ${category}`.trim());
+
+  const picked = candidates[variant - 1] ?? candidates[0] ?? (isArLocale ? `جودة ${category} مميزة` : `Quality ${category} Premium`);
+  return clampWords(picked, 4, 8, isArLocale);
 }
 
 function buildHeadline(product: ProductDetails): string {
@@ -182,7 +214,7 @@ function buildHeadline(product: ProductDetails): string {
   }
   const raw = pickMarketingText(
     [product.badgeText, product.title],
-    categoryLabel(product.category),
+    categoryLabel(product.category, isArLocale),
   );
   const words = raw.split(/\s+/).filter(Boolean);
   if (words.length >= 2) return raw;
@@ -196,15 +228,24 @@ function deriveSocialBenefits(
   brand: BrandConfig,
 ): [string, string, string] {
   const verified = clean(product.verifiedBenefits);
-  const category = categoryLabel(product.category);
+  const category = categoryLabel(product.category, isArLocale);
   const safeVerified = verified
     .map((item) => cleanMarketingText(item, ""))
     .filter(Boolean);
-  const safeFallbacks = [
-    clampWords(salesCopy, 4, 8),
-    `جودة موثّقة في ${category}`,
-    `اختيار موثّق من ${brand.brandName}`,
-  ].map((s) => s.trim()).filter(Boolean);
+  const isArLocale = isArabicLocale(brand);
+  const safeFallbacks = isArLocale
+    ? [
+        clampWords(salesCopy, 4, 8),
+        `جودة موثّقة في ${category}`,
+        `اختيار موثّق من ${brand.brandName}`,
+      ]
+    : [
+        clampWords(salesCopy, 4, 8),
+        `Verified quality in ${category}`,
+        `Verified selection from ${brand.brandNameEnglish || brand.brandName}`,
+      ]
+      .map((s) => s.trim())
+      .filter(Boolean);
 
   const items: string[] = [];
   for (const b of safeVerified) {
@@ -215,7 +256,7 @@ function deriveSocialBenefits(
     if (items.length >= 3) break;
     if (!items.includes(f)) items.push(f);
   }
-  while (items.length < 3) items.push(`اختيار موثّق من ${brand.brandName}`);
+  while (items.length < 3) items.push(isArLocale ? `اختيار موثّق من ${brand.brandName}` : `Verified selection from ${brand.brandNameEnglish || brand.brandName}`);
   return [items[0], items[1], items[2]];
 }
 
@@ -232,13 +273,15 @@ export class ArabicCopywriter {
       : buildBrandConfigFromTenant(brandOpt as TenantBrandSource | null | undefined));
     assertTenantBrandExclusive(brandOpt as TenantBrandSource | BrandConfig | null | undefined, brand);
     const variant: CopyVariant = options.variant ?? 1;
-    const ctaIndex = (options.ctaIndex ?? variant - 1) % CTA_TEMPLATES.length;
+    const ctaIndex = (options.ctaIndex ?? variant - 1) % (isArLocale ? 2 : 2);
     const hasPhone = Boolean(brand.contact.phone.trim());
     const hasWhatsapp = Boolean(brand.contact.whatsappUrl.trim());
     const cta = hasPhone
       ? hasWhatsapp
-        ? renderTemplate(CTA_TEMPLATES[ctaIndex]!, brand)
-        : `للطلب والاستفسار اتصل بنا على ${brand.contact.phone}.`
+        ? renderTemplate(isArLocale ? CTA_TEMPLATES.ar[0] : CTA_TEMPLATES.en[0]!, brand)
+        : isArLocale
+          ? `للطلب والاستفسار اتصل بنا على ${brand.contact.phone}.`
+          : `To request and inquire: call us at ${brand.contact.phone}.`
       : hasWhatsapp
         ? "للطلب والاستفسار ابعتلنا رسالة على واتساب."
         : "";
@@ -250,7 +293,7 @@ export class ArabicCopywriter {
 
     const benefitLine = deriveSalesCopy(product, variant, brand);
     const headline = buildHeadline(product);
-    const category = categoryLabel(product.category);
+    const category = categoryLabel(product.category, isArLocale);
     const greeting = (options.occasionGreeting ?? "").trim();
     const facts = clean(product.features).map((feature) => `• ${feature}`);
     const usageFacts = clean(product.verifiedUsage).map((item) => `• ${item}`);
@@ -281,7 +324,7 @@ export class ArabicCopywriter {
     const fullPostText = `${headline}\n\n${body}\n\n${hashtags.join(" ")}`;
 
     // Safety: ensure benefitLine is 4-9 words
-    const finalBenefit = clampWords(benefitLine, 4, 8);
+    const finalBenefit = clampWords(benefitLine, 4, 8, isArLocale);
     const socialBenefits = deriveSocialBenefits(product, finalBenefit, brand);
     const socialCaption = [
       hook,

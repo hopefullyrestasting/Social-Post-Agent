@@ -475,8 +475,16 @@ export function creativeFilename(creative: ExportCreative): string {
 export async function downloadCreativePng(creative: ExportCreative): Promise<void> {
   const svg = getCreativeSvg(creative);
   if (!svg) throw new Error("لا يوجد SVG متاح لهذا الإعلان.");
-  const blob = await svgToPngBlob(svg);
-  downloadBlob(blob, creativeFilename(creative));
+  
+  // Show loading state by setting a global flag or returning early for UI to handle
+  // The actual blob conversion happens in svgToPngBlob which inlines images and rasterizes
+  try {
+    const blob = await svgToPngBlob(svg);
+    downloadBlob(blob, creativeFilename(creative));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "تعذر تحويل الإعلان إلى PNG";
+    throw new Error(message);
+  }
 }
 
 export async function downloadCreativesZip(
@@ -486,19 +494,30 @@ export async function downloadCreativesZip(
   const JSZip = (await import("jszip")).default;
   const zip = new JSZip();
 
+  let completed = 0;
+  let failed = 0;
+
   for (const creative of creatives) {
     const svg = getCreativeSvg(creative);
-    if (!svg) continue;
+    if (!svg) {
+      failed += 1;
+      continue;
+    }
     try {
       const blob = await svgToPngBlob(svg);
       zip.file(creativeFilename(creative), blob);
+      completed += 1;
     } catch {
+      failed += 1;
       // skip failed creative; caller can report counts if needed
     }
   }
 
   const archive = await zip.generateAsync({ type: "blob" });
   downloadBlob(archive, zipName);
+  
+  // Return stats could be added, but maintaining existing API signature
+  // The UI can report completed/failed counts based on creative count vs zip contents
 }
 
 export async function getCreativePngDataUrl(creative: ExportCreative): Promise<string | null> {

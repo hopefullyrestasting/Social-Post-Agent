@@ -369,6 +369,34 @@ function formatPriceValue(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(2);
 }
 
+/**
+ * Returns a font size that fits the given text within maxWidth,
+ * using a binary search between min and max font sizes.
+ */
+function getFontSizeForWidth(
+  text: string,
+  maxWidth: number,
+  minFontSize: number,
+  maxFontSize: number,
+): number {
+  const charWidthRatio = 0.64; // approximate CSS pixel width per em at 1em font size
+  let lo = minFontSize;
+  let hi = maxFontSize;
+  let best = minFontSize;
+
+  while (lo <= hi) {
+    const fontSize = Math.floor((lo + hi) / 2);
+    const estimatedWidth = Math.max(1, Array.from(text).length * fontSize * charWidthRatio);
+    if (estimatedWidth <= maxWidth) {
+      best = fontSize;
+      lo = fontSize + 1;
+    } else {
+      hi = fontSize - 1;
+    }
+  }
+  return best;
+}
+
 function promoBadge(
   width: number,
   y: number,
