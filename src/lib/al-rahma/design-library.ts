@@ -234,9 +234,8 @@ export function contextMoodDirective(context: DesignContext = {}): string {
 const DEFAULT_BRIEF_PALETTE = ["#FFFFFF", "#1D4ED8", "#2563EB"];
 
 /**
- * Adds observed product staging signals only. Identity/category/industry are
- * already covered by the context mood directive; commercial claims are never
- * forwarded to an image model.
+ * Adds curated industry staging cues and observed product signals only;
+ * commercial claims are never forwarded to an image model.
  */
 export function visualBriefDirective(
   brief: ProductVisualCommercialBrief | null | undefined,
@@ -255,13 +254,21 @@ export function visualBriefDirective(
   const lighting = brief.lightingMood && brief.lightingMood !== "cool-studio"
     ? brief.lightingMood
     : "";
-  if (!tones.length && !palette.length && !finish && !lighting) return "";
+  const artDirection = brief.artDirection?.id !== "general"
+    ? brief.artDirection
+    : null;
+  if (!tones.length && !palette.length && !finish && !lighting && !artDirection) return "";
 
   const details = [
+    artDirection ? `industry art direction ${artDirection.label.en}` : "",
     tones.length ? `dominant tones ${tones.join(", ")}` : "",
     finish ? `surface finish ${finish}` : "",
     palette.length ? `harmonious palette ${palette.join(", ")}` : "",
     lighting ? `lighting mood ${lighting}` : "",
+    artDirection ? `industry lighting ${artDirection.lighting}` : "",
+    artDirection ? `industry surfaces ${artDirection.surfaces}` : "",
+    artDirection ? `industry composition ${artDirection.composition}` : "",
+    artDirection ? `negative space ${artDirection.negativeSpace}` : "",
   ].filter(Boolean);
   return `PRODUCT VISUAL BRIEF: observed product staging only — ${details.join("; ")}. Use it to guide light and surface, never to generate text, prices, claims or a redrawn package.`;
 }

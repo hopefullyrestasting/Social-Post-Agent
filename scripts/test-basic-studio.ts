@@ -15,9 +15,11 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { onRequestPost as runCampaign } from "../functions/api/db/campaigns/run";
 import {
+  buildBrandConfigFromTenant,
   IDESIGN_STUDIO_CONFIG,
   AL_RAHMA_BRAND_CONFIG,
 } from "../src/lib/al-rahma/brand-core";
+import { ArabicCopywriter } from "../src/lib/al-rahma/arabic-copywriter";
 import {
   buildDesignPromptBlock,
   commercialBadgeAnchors,
@@ -290,6 +292,75 @@ async function testAlreadyGeneratedSelection() {
   assert.equal(body.success, false);
   assert.equal(body.code, "already_generated");
   assert.deepEqual(body.productIds, ["p-1"]);
+}
+
+function testIndustryLocaleCopy() {
+  const englishBrand = buildBrandConfigFromTenant({
+    brandName: "Northstar Market",
+    industry: "Food & Beverage",
+  });
+  const visualBrief = parseProductVisualBrief(
+    {},
+    "en",
+    { identity: "منتج غذائي", category: "مخبوزات", industry: "Food & Beverage" },
+  );
+  const product = {
+    title: "منتج غذائي",
+    category: "مخبوزات",
+    features: ["طازج كل يوم"],
+    verifiedBenefits: ["مذاق غني ومميز"],
+    verifiedUsage: ["يُستهلك يومياً"],
+    occasionGreeting: "كل عام وأنتم بخير",
+    salesLine: "اختيار طازج لكل يوم",
+    visualBrief,
+  };
+  for (const variant of [1, 2] as const) {
+    const copy = ArabicCopywriter.generatePost(product, "product_information", {
+      variant,
+      brand: englishBrand,
+      occasionGreeting: product.occasionGreeting,
+    });
+    const completeCopy = [
+      copy.headline,
+      copy.hook,
+      copy.benefitLine,
+      copy.body,
+      copy.cta,
+      copy.ctaShort,
+      copy.socialCaption,
+      copy.fullPostText,
+      ...copy.hashtags,
+    ].join("\n");
+    assert.doesNotMatch(completeCopy, /[\u0600-\u06FF]/, "English copy must not leak Arabic input text");
+    assert.match(copy.hook, /Northstar Market/);
+    assert.match(copy.hook, /flavor|table/i, "English food copy should use the matching industry hook");
+    assert.deepEqual(
+      ArabicCopywriter.generatePost(product, "product_information", {
+        variant,
+        brand: englishBrand,
+        occasionGreeting: product.occasionGreeting,
+      }),
+      copy,
+      "industry copy must be deterministic",
+    );
+  }
+
+  const arabicBrand = buildBrandConfigFromTenant({
+    brandName: "سوق الشمال",
+    industry: "Food & Beverage",
+  });
+  const arabicBrief = parseProductVisualBrief(
+    {},
+    "ar",
+    { identity: "منتج غذائي", category: "مخبوزات", industry: "Food & Beverage" },
+  );
+  const arabicCopy = ArabicCopywriter.generatePost(
+    { ...product, visualBrief: arabicBrief },
+    "product_information",
+    { variant: 1, brand: arabicBrand },
+  );
+  assert.match(arabicCopy.hook, /مذاق|شهية/);
+  assert.match(arabicCopy.benefitLine, /[\u0600-\u06FF]/);
 }
 
 function testDesignLibraryContract() {
@@ -743,6 +814,7 @@ async function run() {
   await testSingleProductAndCustomSelection();
   await testAlreadyGeneratedSelection();
   await testServiceUnavailableResponses();
+  testIndustryLocaleCopy();
   testDesignLibraryContract();
   await testConditionalMetadata();
   await testBrandingAndLanguageContract();

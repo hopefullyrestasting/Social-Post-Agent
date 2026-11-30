@@ -1,6 +1,9 @@
 import { buildBrandConfigFromTenant, type BrandConfig, type TenantBrandSource } from "./brand-core";
-import { creativeSlotRecipe, type CreativeSlot } from "./design-library";
-import type { ProductVisualCommercialBrief } from "./product-visual-brief";
+import type { CreativeSlot } from "./design-library";
+import {
+  resolveIndustryArtDirection,
+  type ProductVisualCommercialBrief,
+} from "./product-visual-brief";
 import {
   assertNoLegacyBrandLeak,
   assertTenantBrandExclusive,
@@ -10,14 +13,13 @@ import {
 import { resolveSalesLine } from "./studio-fields";
 
 /**
- * Arabic copy for the pro designer WhatsApp Status composer.
+ * Locale-safe copy for the pro designer WhatsApp Status composer.
  *
  * Rules enforced here:
  * - No prices, discounts, urgency or shipping promises.
  * - Benefits/usage lines are only rendered from claims the caller already
  *   verified against a source (see `product-research-verifier`).
- * - Sales copy shown on creative is short, punchy Egyptian commercial Arabic,
- *   strictly 4 to 8 words.
+ * - Sales copy shown on creative is short, locale-appropriate and deterministic.
  * - Output is deterministic so the same product + variant always produces the
  *   same creative (no `Math.random`).
  */
@@ -130,6 +132,16 @@ function isArabicLocale(brand: BrandConfig): boolean {
   return /[\u0600-\u06FF]/.test(brandName);
 }
 
+function localizedText(
+  value: string | null | undefined,
+  isArLocale: boolean,
+  fallback = "",
+): string {
+  const text = value?.trim() ?? "";
+  if (!text || (!isArLocale && /[\u0600-\u06FF]/.test(text))) return fallback;
+  return text;
+}
+
 function countWords(text: string): number {
   return text.trim().split(/\s+/).filter(Boolean).length;
 }
@@ -152,10 +164,14 @@ function clampWords(text: string, min: number, max: number, isArLocale: boolean)
   return result.slice(0, max).join(" ");
 }
 
-function categoryLabel(category: string, isArLocale: boolean): string {
-  const normalized = (category || "").trim().replaceAll("_", " ");
-  const fallback = isArLocale ? "منتجات متنوعة" : "Product category";
-  return cleanMarketingText(normalized, fallback);
+function categoryLabel(
+  category: string,
+  isArLocale: boolean,
+  fallback?: string,
+): string {
+  const normalized = localizedText(category, isArLocale).replaceAll("_", " ");
+  const localeFallback = fallback ?? (isArLocale ? "منتجات متنوعة" : "Product category");
+  return cleanMarketingText(normalized, localeFallback);
 }
 
 function deriveSalesCopy(
@@ -166,18 +182,29 @@ function deriveSalesCopy(
   // Sales copy MUST come only from verified benefit claims or category/value propositions.
   // Never use usage instructions.
   const isArLocale = isArabicLocale(brand);
+  const artDirection = product.visualBrief?.artDirection ??
+    resolveIndustryArtDirection(brand.activity, product.category, product.title);
+  const locale = isArLocale ? "ar" : "en";
   const benefits = clean(product.verifiedBenefits)
+    .map((item) => localizedText(item, isArLocale))
+    .filter(Boolean)
     .map((item) => cleanMarketingText(item, ""))
     .filter(Boolean);
-  const category = categoryLabel(product.category, isArLocale);
+  const category = categoryLabel(product.category, isArLocale, artDirection.label[locale]);
   const name = pickMarketingText(
-    [product.badgeText, product.title],
+    [
+      localizedText(product.badgeText, isArLocale),
+      localizedText(product.title, isArLocale, isArLocale ? "" : "Product"),
+    ],
     category,
   )
     .split(/\s+/)
     .slice(0, 2)
     .join(" ");
-  const salesLine = cleanMarketingText(resolveSalesLine(product), "");
+  const salesLine = cleanMarketingText(
+    localizedText(resolveSalesLine(product), isArLocale),
+    "",
+  );
 
   const candidates: string[] = [
     benefits[0] ?? "",
@@ -185,14 +212,7 @@ function deriveSalesCopy(
     salesLine,
   ];
 
-  // Add locale-appropriate fallback candidates
-  if (isArLocale) {
-    candidates.push(`جودة ${category} مميزة`);
-    candidates.push(`عناية مميزة من ${brand.brandName}`);
-  } else {
-    candidates.push(`Quality ${category} Premium`);
-    candidates.push(`Premium care from ${brand.brandNameEnglish || brand.brandName}`);
-  }
+  candidates.push(...artDirection.benefitFallbacks[locale]);
 
   candidates.push(`${name} ${category}`.trim());
 
@@ -203,19 +223,30 @@ function deriveSalesCopy(
   return clampWords(picked, 4, 8, isArLocale);
 }
 
-function buildHeadline(product: ProductDetails, brand: BrandConfig): string {
+function buildHeadline(
+  product: ProductDetails,
+  brand: BrandConfig,
+): string {
   const isArLocale = isArabicLocale(brand);
-  const salesLine = cleanMarketingText(resolveSalesLine(product), "");
+  const profile = product.visualBrief?.artDirection ??
+    resolveIndustryArtDirection(brand.activity, product.category, product.title);
+  const salesLine = cleanMarketingText(
+    localizedText(resolveSalesLine(product), isArLocale),
+    "",
+  );
   if (salesLine) {
     return salesLine;
   }
   const raw = pickMarketingText(
-    [product.badgeText, product.title],
-    categoryLabel(product.category, isArLocale),
+    [
+      localizedText(product.badgeText, isArLocale),
+      localizedText(product.title, isArLocale, isArLocale ? "" : "Product"),
+    ],
+    categoryLabel(product.category, isArLocale, profile.label[isArLocale ? "ar" : "en"]),
   );
   const words = raw.split(/\s+/).filter(Boolean);
   if (words.length >= 2) return raw;
-  const category = categoryLabel(product.category, isArLocale);
+  const category = categoryLabel(product.category, isArLocale, profile.label[isArLocale ? "ar" : "en"]);
   return `${raw} ${category}`.trim();
 }
 
@@ -226,20 +257,22 @@ function deriveSocialBenefits(
 ): [string, string, string] {
   const verified = clean(product.verifiedBenefits);
   const isArLocale = isArabicLocale(brand);
-  const category = categoryLabel(product.category, isArLocale);
+  const profile = product.visualBrief?.artDirection ??
+    resolveIndustryArtDirection(brand.activity, product.category, product.title);
+  const locale = isArLocale ? "ar" : "en";
   const safeVerified = verified
+    .map((item) => localizedText(item, isArLocale))
+    .filter(Boolean)
     .map((item) => cleanMarketingText(item, ""))
     .filter(Boolean);
   const safeFallbacks = isArLocale
     ? [
         clampWords(salesCopy, 4, 8, true),
-        `جودة موثّقة في ${category}`,
-        `اختيار موثّق من ${brand.brandName}`,
+        ...profile.benefitFallbacks.ar,
       ]
     : [
         clampWords(salesCopy, 4, 8, false),
-        `Verified quality in ${category}`,
-        `Verified selection from ${brand.brandNameEnglish || brand.brandName}`,
+        ...profile.benefitFallbacks.en,
       ]
       .map((s) => s.trim())
       .filter(Boolean);
@@ -253,7 +286,9 @@ function deriveSocialBenefits(
     if (items.length >= 3) break;
     if (!items.includes(f)) items.push(f);
   }
-  while (items.length < 3) items.push(isArLocale ? `اختيار موثّق من ${brand.brandName}` : `Verified selection from ${brand.brandNameEnglish || brand.brandName}`);
+  while (items.length < 3) {
+    items.push(profile.benefitFallbacks[locale][items.length % 2]);
+  }
   return [items[0], items[1], items[2]];
 }
 
@@ -292,21 +327,33 @@ export class ArabicCopywriter {
 
     const benefitLine = deriveSalesCopy(product, variant, brand);
     const headline = buildHeadline(product, brand);
-    const category = categoryLabel(product.category, isArLocale);
-    const greeting = (options.occasionGreeting ?? "").trim();
-    const facts = clean(product.features).map((feature) => `• ${feature}`);
-    const usageFacts = clean(product.verifiedUsage).map((item) => `• ${item}`);
+    const profile = product.visualBrief?.artDirection ??
+      resolveIndustryArtDirection(brand.activity, product.category, product.title);
+    const locale = isArLocale ? "ar" : "en";
+    const category = categoryLabel(product.category, isArLocale, profile.label[locale]);
+    const greeting = localizedText(options.occasionGreeting, isArLocale);
+    const facts = clean(product.features)
+      .map((feature) => localizedText(feature, isArLocale))
+      .filter(Boolean)
+      .map((feature) => `• ${feature}`);
+    const usageFacts = clean(product.verifiedUsage)
+      .map((item) => localizedText(item, isArLocale))
+      .filter(Boolean)
+      .map((item) => `• ${item}`);
     const designSlot: CreativeSlot = options.designSlot ?? (variant === 2 ? 2 : 1);
-    const hook = renderTemplate(
-      creativeSlotRecipe(designSlot).copyHookTemplate,
-      brand,
+    const brandForCopy = localizedText(
+      isArLocale ? brand.brandName : brand.brandNameEnglish || brand.brandName,
+      isArLocale,
+      isArLocale ? "علامتنا" : "our store",
     );
+    const hook = profile.copyHooks[locale][designSlot - 1]
+      .replaceAll("{{brand}}", brandForCopy);
     const details = [
       category ? (isArLocale ? `القسم: ${category}` : `Category: ${category}`) : "",
       ...facts,
       ...(usageFacts.length ? [(isArLocale ? "طريقة الاستخدام الموثّقة:" : "Verified usage:"), ...usageFacts] : []),
-      product.sourceUrl?.trim()
-        ? (isArLocale ? `مصدر المعلومة: ${product.sourceUrl.trim()}` : `Source: ${product.sourceUrl.trim()}`)
+      localizedText(product.sourceUrl, isArLocale)
+        ? (isArLocale ? `مصدر المعلومة: ${product.sourceUrl?.trim()}` : `Source: ${product.sourceUrl?.trim()}`)
         : "",
     ].filter(Boolean);
 
@@ -317,8 +364,11 @@ export class ArabicCopywriter {
       category ? `#${category.replace(/\s+/g, "_")}` : "",
       headline ? `#${headline.split(/\s+/)[0]}` : "",
     ].filter(Boolean);
+    const brandHashtags = (brand.hashtags || [])
+      .map((hashtag) => localizedText(hashtag, isArLocale))
+      .filter(Boolean);
     const hashtags = Array.from(
-      new Set([...specificHashtags, ...(brand.hashtags || [])]),
+      new Set([...specificHashtags, ...brandHashtags]),
     ).slice(0, 15);
     const fullPostText = `${headline}\n\n${body}\n\n${hashtags.join(" ")}`;
 
