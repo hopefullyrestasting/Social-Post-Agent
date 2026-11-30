@@ -432,6 +432,18 @@ function testOutputSanitizer() {
   assert.equal(cleanOverlay.priceText, "450");
   assert.equal(cleanOverlay.offerText, "20% off this week");
   assert.equal(cleanOverlay.headlineLines?.line2, undefined);
+  const sharedHeadlinePrefix = "Stoneware Coffee Mug brings a polished and practical look to daily coffee moments for every kind of home";
+  const truncatedDuplicateOverlay = sanitizeOverlayOptions({
+    brand: englishBrand,
+    width: 1080,
+    height: 1920,
+    headlineLines: {
+      line1: `${sharedHeadlinePrefix} setting`,
+      line2: `${sharedHeadlinePrefix} gatherings`,
+    },
+  });
+  assert.ok(truncatedDuplicateOverlay.headlineLines?.line1);
+  assert.equal(truncatedDuplicateOverlay.headlineLines?.line2, undefined);
   assert.equal(containsArabicScript("\u0750"), true, "Arabic-script detection includes supplementary blocks");
   const unsafeOverlay = sanitizeOverlayOptions({
     brand: englishBrand,

@@ -154,11 +154,18 @@ export function sanitizeOverlayOptions<T extends OverlayOptions>(options: T): T 
     (locale === "ar" || !containsArabicScript(normalizedOffer));
 
   const safeHeadline = safeOverlayText(options.headline, locale, 100);
+  const seenHeadlineLines = new Set<string>();
+  const sanitizeDistinctHeadlineLine = (value: string | undefined): string | undefined => {
+    const line = safeOverlayText(value, locale, 80);
+    if (!line || seenHeadlineLines.has(line)) return undefined;
+    seenHeadlineLines.add(line);
+    return line;
+  };
   const headlineLines = options.headlineLines
     ? {
-        line1: safeOverlayText(options.headlineLines.line1, locale, 80) || undefined,
-        line2: safeOverlayText(options.headlineLines.line2, locale, 80) || undefined,
-        line3: safeOverlayText(options.headlineLines.line3, locale, 80) || undefined,
+        line1: sanitizeDistinctHeadlineLine(options.headlineLines.line1),
+        line2: sanitizeDistinctHeadlineLine(options.headlineLines.line2),
+        line3: sanitizeDistinctHeadlineLine(options.headlineLines.line3),
       }
     : undefined;
 

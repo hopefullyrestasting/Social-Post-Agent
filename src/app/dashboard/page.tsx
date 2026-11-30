@@ -72,7 +72,7 @@ async function readJson<T>(response: Response): Promise<T & { success?: boolean 
   return (await response.json()) as T & { success?: boolean };
 }
 function failureMessage(body: ApiFailure, status: number, fallback: string): string {
-  if (body.code === "already_generated") return `${fallback}: ${(body.productIds ?? []).length}`;
+  if (body.code === "already_generated") return body.error || fallback;
   return body.detail || body.error || `${fallback} (${status})`;
 }
 function maskAccessKey(key: string): string {
@@ -232,7 +232,7 @@ export default function DashboardPage() {
       if (!response.ok || result.success === false) { const failed = result as ApiFailure; if (failed.code === "already_generated") { setLoading(true); setRefreshKey((value) => value + 1); } if (failed.code === "generation_rate_limited") { const seconds = Math.max(1, Number((failed as ApiFailure & { retry_after_seconds?: number }).retry_after_seconds) || 1); setRetryBody(body); setProgress({ phase: "busy", detail: `${failed.error || text("generationBusy")} · ${text("generationBusy")} ${seconds} ${text("generationSeconds")}`, retryAfterSeconds: seconds }); return; } throw new Error(failureMessage(failed, response.status, text("saveFailed"))); }
       const creatives = Array.isArray(result.creatives) ? result.creatives : [];
       if (creatives.length > 0) { const stamp = currentTimestamp(); setCampaigns((previous) => [{ id: result.generation?.campaignId || `pending-${stamp}`, status: "completed", total_images: creatives.length, creatives: creatives.map((creative, index): GalleryCreative => ({ id: creative.id || `pending-${stamp}-${index}`, product_id: creative.product_id || selectedIds[index] || "", campaign_id: result.generation?.campaignId ?? null, variant_number: creative.variant_number ?? index + 1, image_url: creative.image_url ?? null, svg: creative.svg ?? null, product_name_arabic: creative.product_name_arabic ?? null })) }, ...previous]); await downloadCreativesZip(creatives, `${IDESIGN_STUDIO_CONFIG.exportSlug}-${stamp}.zip`); }
-      setNotice(result.message || `${text("generationDone")} ${creatives.length}`); setProgress({ phase: "complete", detail: text("generationComplete") }); setRetryBody(null); setLoading(true); setRefreshKey((value) => value + 1);
+      setNotice(`${text("generationDone")} ${creatives.length}`); setProgress({ phase: "complete", detail: text("generationComplete") }); setRetryBody(null); setLoading(true); setRefreshKey((value) => value + 1);
     } catch (caught) { setProgress({ phase: "idle" }); setError(caught instanceof Error ? caught.message : text("saveFailed")); } finally { setGenerating(false); }
   }
 
