@@ -32,6 +32,12 @@ import {
 import { OverlaySystem } from "../src/lib/al-rahma/overlay-system";
 import { parseProductVisualBrief } from "../src/lib/al-rahma/product-visual-brief";
 import { ProductionEngine } from "../src/lib/al-rahma/production-engine";
+import { QualityGate } from "../src/lib/al-rahma/quality-gate";
+import {
+  containsArabicScript,
+  sanitizeGeneratedCopy,
+  sanitizeOverlayOptions,
+} from "../src/lib/al-rahma/output-sanitizer";
 import { LANGUAGES, I18N, languageDirection, translate } from "../src/lib/al-rahma/i18n";
 import {
   buildStudioSalesLine,
@@ -361,6 +367,106 @@ function testIndustryLocaleCopy() {
   );
   assert.match(arabicCopy.hook, /مذاق|شهية/);
   assert.match(arabicCopy.benefitLine, /[\u0600-\u06FF]/);
+}
+
+function testOutputSanitizer() {
+  const englishBrand = buildBrandConfigFromTenant({
+    brandName: "Northstar Market",
+    industry: "Food & Beverage",
+  });
+  const unsafeCopy = {
+    headline: "   منتج مميز   ",
+    hook: "   اكتشف المنتج   ",
+    benefitLine: "   ",
+    body: "Freshly prepared every day.\n\nنص عربي",
+    cta: "تواصل معنا",
+    ctaShort: "",
+    hashtags: ["#fresh", "#منتجات"],
+    socialCaption: "عرض خاص باللغة العربية",
+    fullPostText: "نص عربي بالكامل",
+  };
+  const cleanCopy = sanitizeGeneratedCopy(unsafeCopy, "en");
+  const copyText = [
+    cleanCopy.headline,
+    cleanCopy.hook,
+    cleanCopy.benefitLine,
+    cleanCopy.body,
+    cleanCopy.cta,
+    cleanCopy.ctaShort,
+    ...cleanCopy.hashtags,
+    cleanCopy.socialCaption,
+    cleanCopy.fullPostText,
+  ].join("\n");
+  assert.equal(containsArabicScript(copyText), false, "all English copy fields must be Arabic-script free");
+  assert.equal(cleanCopy.cta, "Contact us for product details.");
+  assert.equal(cleanCopy.headline, "Featured product");
+  assert.equal(cleanCopy.body, "Freshly prepared every day.");
+  assert.ok(cleanCopy.benefitLine.trim().split(/\s+/).length >= 4);
+  assert.ok(cleanCopy.benefitLine.trim().split(/\s+/).length <= 8);
+  assert.deepEqual(sanitizeGeneratedCopy(cleanCopy, "en"), cleanCopy, "copy sanitization is deterministic and idempotent");
+
+  const shortBenefit = sanitizeGeneratedCopy({ ...unsafeCopy, benefitLine: "Fresh" }, "en");
+  const longBenefit = sanitizeGeneratedCopy({
+    ...unsafeCopy,
+    benefitLine: "Freshly prepared daily with carefully selected ingredients for your family",
+  }, "en");
+  assert.equal(shortBenefit.benefitLine, "Explore product details before choosing");
+  assert.equal(longBenefit.benefitLine.trim().split(/\s+/).length, 8);
+  assert.equal(sanitizeGeneratedCopy({ ...unsafeCopy, cta: "", ctaShort: "" }, "en").cta, "");
+  const arabicBenefit = sanitizeGeneratedCopy({ ...unsafeCopy, benefitLine: "" }, "ar");
+  assert.ok(arabicBenefit.benefitLine.trim().split(/\s+/).length >= 4);
+  assert.ok(arabicBenefit.benefitLine.trim().split(/\s+/).length <= 8);
+  assert.equal(containsArabicScript(arabicBenefit.benefitLine), true);
+
+  const cleanOverlay = sanitizeOverlayOptions({
+    brand: englishBrand,
+    width: 1080,
+    height: 1920,
+    headline: "  Fresh   choices for every day  ",
+    headlineLines: { line1: "  Fresh choices  ", line2: "نص عربي", line3: "A balanced everyday option" },
+    benefitLine: "Fresh choices for every day",
+    priceText: " 450 ",
+    offerText: " 20% off this week ",
+  });
+  assert.equal(cleanOverlay.headline, "Fresh choices for every day");
+  assert.equal(cleanOverlay.priceText, "450");
+  assert.equal(cleanOverlay.offerText, "20% off this week");
+  assert.equal(cleanOverlay.headlineLines?.line2, undefined);
+  assert.equal(containsArabicScript("\u0750"), true, "Arabic-script detection includes supplementary blocks");
+  const unsafeOverlay = sanitizeOverlayOptions({
+    brand: englishBrand,
+    width: 1080,
+    headline: "Long headline ".repeat(20),
+    priceText: "price 450",
+    offerText: "20% off this week with an exceptionally long promotional description that cannot fit",
+  });
+  assert.ok((unsafeOverlay.headline ?? "").length <= 100);
+  assert.equal(unsafeOverlay.priceText, null);
+  assert.equal(unsafeOverlay.offerText, null);
+  const product = {
+    title: "Fresh bread",
+    category: "Bakery",
+    verificationStatus: "verified",
+    sourceUrl: "https://example.com/product",
+    productImageUrl: "https://example.com/product.png",
+  };
+  const cleanReport = QualityGate.evaluate(cleanCopy, product, cleanOverlay);
+  assert.equal(
+    cleanReport.checks.find((check) => check.checkName === "Deterministic Copy Sanitization")?.passed,
+    true,
+  );
+  const unsafeReport = QualityGate.evaluate(unsafeCopy, product, {
+    ...cleanOverlay,
+    headlineLines: { line1: "Fresh", line2: "نص عربي" },
+  });
+  assert.equal(
+    unsafeReport.checks.find((check) => check.checkName === "Deterministic Copy Sanitization")?.passed,
+    false,
+  );
+  assert.equal(
+    unsafeReport.checks.find((check) => check.checkName === "English Copy Has No Arabic Script")?.passed,
+    false,
+  );
 }
 
 function testDesignLibraryContract() {
@@ -815,6 +921,7 @@ async function run() {
   await testAlreadyGeneratedSelection();
   await testServiceUnavailableResponses();
   testIndustryLocaleCopy();
+  testOutputSanitizer();
   testDesignLibraryContract();
   await testConditionalMetadata();
   await testBrandingAndLanguageContract();

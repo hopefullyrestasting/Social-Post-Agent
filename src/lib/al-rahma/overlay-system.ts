@@ -21,6 +21,7 @@ import {
 } from "./design-library";
 import { isSafeOfferText, isValidPriceText, sanitizeOfferText } from "./studio-fields";
 import { escapeXml } from "./svg-utils";
+import { sanitizeOverlayOptions } from "./output-sanitizer";
 
 export type { DesignerTemplate } from "./background-provider";
 
@@ -457,6 +458,7 @@ function legacyContactMarkers(brand: BrandConfig): string {
 
 export class OverlaySystem {
   public static generateOverlaySvg(opts: OverlayOptions = {}): string {
+    opts = sanitizeOverlayOptions(opts);
     const brand = opts.brand && "visual" in opts.brand
       ? opts.brand
       : buildBrandConfigFromTenant(opts.brand);

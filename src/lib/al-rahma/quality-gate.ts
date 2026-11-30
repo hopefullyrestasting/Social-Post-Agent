@@ -3,6 +3,11 @@ import { AL_RAHMA_BRAND_CONFIG, buildBrandConfigFromTenant, type BrandConfig, ty
 import { OccasionGreetingInput, PromotionEvaluation } from "./commercial";
 import { OverlayOptions } from "./overlay-system";
 import { isSafeOfferText, isSafeSalesLine, isValidPriceText } from "./studio-fields";
+import {
+  containsArabicScript,
+  sanitizeGeneratedCopy,
+  sanitizeOverlayOptions,
+} from "./output-sanitizer";
 
 export interface QualityCheckResult {
   checkName: string;
@@ -196,8 +201,11 @@ export class QualityGate {
     // These values are rendered only as controlled visual metadata; they never
     // relax the copy-side pricing/benefit checks above.
     const salesLineOk = !product.salesLine?.trim() || isSafeSalesLine(product.salesLine);
-    const priceTextOk = !visual?.priceText?.trim() || isValidPriceText(visual.priceText);
-    const offerTextOk = !visual?.offerText?.trim() || isSafeOfferText(visual.offerText);
+    const safeOverlay = visual ? sanitizeOverlayOptions(visual) : null;
+    const priceTextOk = !visual?.priceText?.trim() ||
+      (isValidPriceText(visual.priceText) && safeOverlay?.priceText === visual.priceText);
+    const offerTextOk = !visual?.offerText?.trim() ||
+      (isSafeOfferText(visual.offerText) && safeOverlay?.offerText === visual.offerText);
     const metadataOk = salesLineOk && priceTextOk && offerTextOk;
     checks.push({
       checkName: "Optional Studio Metadata",
@@ -286,6 +294,70 @@ export class QualityGate {
       message: brandOk ? "هوية العلامة التجارية متوفرة." : "هوية العلامة التجارية مفقودة.",
     });
     if (!brandOk) errors.push("هوية العلامة التجارية مطلوبة.");
+
+    const isArabicBrand = containsArabicScript(brand.brandName);
+    const locale = isArabicBrand ? "ar" : "en";
+    const safeCopy = sanitizeGeneratedCopy(copy, locale);
+    const outputSafe = (
+      ["headline", "hook", "benefitLine", "body", "cta", "ctaShort", "socialCaption", "fullPostText"] as const
+    ).every((key) => safeCopy[key] === copy[key]) &&
+      JSON.stringify(safeCopy.hashtags) === JSON.stringify(copy.hashtags);
+    checks.push({
+      checkName: "Deterministic Copy Sanitization",
+      category: "compliance",
+      passed: outputSafe,
+      score: outputSafe ? 100 : 0,
+      message: outputSafe
+        ? "النص منقّح ومتوافق مع لغة العلامة."
+        : "النص يحتاج إلى تنقية أو استكمال قبل النشر.",
+    });
+    if (!outputSafe) errors.push("النص غير منقّح أو لا يطابق لغة العلامة التجارية.");
+    if (!isArabicBrand) {
+      const noArabicLeak = ![
+        copy.headline,
+        copy.hook,
+        copy.benefitLine,
+        copy.body,
+        copy.cta,
+        copy.ctaShort,
+        ...copy.hashtags,
+        copy.socialCaption,
+        copy.fullPostText,
+      ].some(containsArabicScript);
+      checks.push({
+        checkName: "English Copy Has No Arabic Script",
+        category: "compliance",
+        passed: noArabicLeak,
+        score: noArabicLeak ? 100 : 0,
+        message: noArabicLeak
+          ? "النص الإنجليزي خالٍ من الحروف العربية."
+          : "تم رصد نص عربي في مخرجات العلامة الإنجليزية.",
+      });
+      if (!noArabicLeak) errors.push("يجب إزالة الحروف العربية من مخرجات العلامة الإنجليزية.");
+    }
+
+    const overlayTextSafe = !visual || (
+      safeOverlay?.headline === (visual.headline ?? "") &&
+      safeOverlay?.benefitLine === (visual.benefitLine ?? "") &&
+      safeOverlay?.priceText === (visual.priceText ?? null) &&
+      safeOverlay?.offerText === (visual.offerText ?? null) &&
+      safeOverlay?.ctaText === (visual.ctaText ?? "") &&
+      safeOverlay?.availabilityText === (visual.availabilityText ?? "") &&
+      safeOverlay?.footerText === (visual.footerText ?? "") &&
+      safeOverlay?.headlineLines?.line1 === (visual.headlineLines?.line1 || undefined) &&
+      safeOverlay?.headlineLines?.line2 === (visual.headlineLines?.line2 || undefined) &&
+      safeOverlay?.headlineLines?.line3 === (visual.headlineLines?.line3 || undefined)
+    );
+    checks.push({
+      checkName: "Overlay Badge Text Fit",
+      category: "visual",
+      passed: overlayTextSafe,
+      score: overlayTextSafe ? 100 : 0,
+      message: overlayTextSafe
+        ? "نصوص العناوين والشارات منقّحة وضمن مساحة التصميم."
+        : "نص السعر أو العرض أو العنوان يحتاج إلى تقليم أو لا يلائم مساحة الشارة.",
+    });
+    if (!overlayTextSafe) errors.push("نصوص الشارات والعناوين يجب أن تكون منقّحة وملائمة للمساحة.");
 
     const totalScore = Math.round(
       checks.reduce((acc, c) => acc + c.score, 0) / checks.length,

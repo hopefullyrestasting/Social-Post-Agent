@@ -4,6 +4,7 @@ import {
   resolveIndustryArtDirection,
   type ProductVisualCommercialBrief,
 } from "./product-visual-brief";
+import { sanitizeGeneratedCopy } from "./output-sanitizer";
 import {
   assertNoLegacyBrandLeak,
   assertTenantBrandExclusive,
@@ -384,10 +385,7 @@ export class ArabicCopywriter {
       .filter(Boolean)
       .join("\n");
 
-    assertNoLegacyBrandLeak(fullPostText, brand);
-    assertNoLegacyBrandLeak(socialCaption, brand);
-
-    return {
+    const safeCopy = sanitizeGeneratedCopy({
       headline,
       hook,
       benefitLine: finalBenefit,
@@ -397,7 +395,11 @@ export class ArabicCopywriter {
       hashtags,
       socialCaption,
       fullPostText,
-    };
+    }, isArLocale ? "ar" : "en");
+
+    assertNoLegacyBrandLeak(safeCopy.fullPostText, brand);
+    assertNoLegacyBrandLeak(safeCopy.socialCaption, brand);
+    return safeCopy;
   }
 
   public static countWords(text: string): number {

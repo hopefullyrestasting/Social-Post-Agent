@@ -607,6 +607,103 @@ export function tenantSettingKey(tenantId: string, key: string): string {
   return `${tenantId}:${key}`;
 }
 
+export interface TenantBrandStylePreference {
+  preferredSlot?: 1 | 2;
+  layoutPreference?: "centered" | "contextual";
+}
+
+const BRAND_STYLE_PREFERENCE_KEY = "brand_style_preference";
+
+export function parseTenantBrandStylePreference(
+  value: unknown,
+): TenantBrandStylePreference | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("Brand style preference must be an object or null.");
+  }
+
+  const record = value as Record<string, unknown>;
+  const allowedKeys = new Set(["preferredSlot", "layoutPreference"]);
+  if (Object.keys(record).some((key) => !allowedKeys.has(key))) {
+    throw new TypeError("Brand style preference contains an unsupported field.");
+  }
+  const preferredSlot = record.preferredSlot;
+  const layoutPreference = record.layoutPreference;
+  if (preferredSlot !== undefined && preferredSlot !== 1 && preferredSlot !== 2) {
+    throw new TypeError("Preferred creative slot must be 1 or 2.");
+  }
+  if (
+    layoutPreference !== undefined &&
+    layoutPreference !== "centered" &&
+    layoutPreference !== "contextual"
+  ) {
+    throw new TypeError("Layout preference must be centered or contextual.");
+  }
+  if (preferredSlot === undefined && layoutPreference === undefined) {
+    throw new TypeError("At least one brand style preference is required.");
+  }
+  return {
+    ...(preferredSlot === undefined ? {} : { preferredSlot }),
+    ...(layoutPreference === undefined ? {} : { layoutPreference }),
+  };
+}
+
+export async function readTenantBrandStylePreference(
+  env: TenantEnv,
+  tenantId: string,
+): Promise<TenantBrandStylePreference | null> {
+  if (!tenantId.trim()) throw new TypeError("Tenant id is required.");
+  const row = await env.DB.prepare(
+    `SELECT value FROM business_settings
+     WHERE key = ? AND tenant_key_id = ? LIMIT 1`,
+  )
+    .bind(tenantSettingKey(tenantId, BRAND_STYLE_PREFERENCE_KEY), tenantId)
+    .first<{ value: string | null }>();
+  if (!row?.value) return null;
+
+  let value: unknown;
+  try {
+    value = JSON.parse(row.value);
+  } catch {
+    throw new Error("Stored tenant brand style preference is invalid JSON.");
+  }
+  const preference = parseTenantBrandStylePreference(value);
+  if (!preference) throw new Error("Stored tenant brand style preference is invalid.");
+  return preference;
+}
+
+export async function persistTenantBrandStylePreference(
+  env: TenantEnv,
+  tenantId: string,
+  preference: TenantBrandStylePreference | null,
+): Promise<void> {
+  if (!tenantId.trim()) throw new TypeError("Tenant id is required.");
+  const normalized = parseTenantBrandStylePreference(preference);
+  if (normalized === undefined) {
+    throw new TypeError("A brand style preference or null reset value is required.");
+  }
+  const result = await env.DB.prepare(
+    `INSERT INTO business_settings (key, value, updated_at, tenant_key_id)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       value = excluded.value,
+       updated_at = excluded.updated_at,
+       tenant_key_id = excluded.tenant_key_id
+     WHERE business_settings.tenant_key_id = excluded.tenant_key_id`,
+  )
+    .bind(
+      tenantSettingKey(tenantId, BRAND_STYLE_PREFERENCE_KEY),
+      normalized ? JSON.stringify(normalized) : null,
+      Date.now(),
+      tenantId,
+    )
+    .run();
+  if (!result.success || result.meta.changes !== 1) {
+    throw new Error("Unable to persist tenant brand style preference.");
+  }
+}
+
 export interface TenantProvisioning {
   notes: string | null;
   copy_kind: string | null;

@@ -1,12 +1,19 @@
 import { z } from "zod";
-import { resolveTenantScope, tenantSettingKey } from "../_tenant";
+import {
+  authenticateLockedTenant,
+  parseTenantBrandStylePreference,
+  persistTenantBrandStylePreference,
+  readTenantBrandStylePreference,
+  resolveTenantScope,
+  tenantSettingKey,
+} from "../_tenant";
 
 /**
  * GET /api/db/settings
  * POST /api/db/settings (protected by admin middleware)
  *
- * Persists small business settings in D1 (business_settings key/value table).
- * Currently supports brand_logo_url (https URL or base64 PNG data URI, <= 500KB).
+ * Persists business settings in D1 (business_settings key/value table),
+ * including tenant-scoped brand style preferences and brand_logo_url.
  */
 
 interface Env {
@@ -24,6 +31,7 @@ const postSchema = z
         z.null(),
       ])
       .optional(),
+    brand_style_preference: z.unknown().optional(),
   })
   .strict();
 
@@ -68,7 +76,16 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       }
     }
 
-    return Response.json({ success: true, settings });
+    const brandStylePreference = scope.tenantId
+      ? await readTenantBrandStylePreference(env, scope.tenantId)
+      : null;
+    return Response.json({
+      success: true,
+      settings: {
+        ...settings,
+        brand_style_preference: brandStylePreference,
+      },
+    });
   } catch (error) {
     console.error("Failed to load business settings from D1.", error);
     return Response.json(
@@ -102,15 +119,43 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   const raw = parsed.data.brand_logo_url;
-  if (raw === undefined) {
+  let brandStylePreference:
+    | ReturnType<typeof parseTenantBrandStylePreference>
+    | undefined;
+  try {
+    brandStylePreference = parseTenantBrandStylePreference(
+      parsed.data.brand_style_preference,
+    );
+  } catch (error) {
+    return Response.json(
+      {
+        success: false,
+        error: error instanceof Error ? error.message : "Invalid brand style preference.",
+      },
+      { status: 400 },
+    );
+  }
+
+  if (raw === undefined && brandStylePreference === undefined) {
     return Response.json(
       { success: false, error: "No supported settings were provided." },
       { status: 400 },
     );
   }
 
-  const value = raw === null ? "" : raw.trim();
-  if (value && !isAllowedLogoValue(value)) {
+  if (brandStylePreference !== undefined && !scope.tenantId) {
+    return Response.json(
+      { success: false, error: "A tenant-scoped access key is required for brand style preferences." },
+      { status: 403 },
+    );
+  }
+  if (brandStylePreference !== undefined) {
+    const locked = await authenticateLockedTenant(request, env);
+    if (!locked.ok) return locked.response;
+  }
+
+  const value = raw === undefined || raw === null ? "" : raw.trim();
+  if (raw !== undefined && value && !isAllowedLogoValue(value)) {
     return Response.json(
       {
         success: false,
@@ -126,17 +171,31 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     : "brand_logo_url";
 
   try {
-    await env.DB.prepare(
-      `INSERT INTO business_settings (key, value, updated_at, tenant_key_id)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, tenant_key_id = excluded.tenant_key_id`,
-    )
-      .bind(settingKey, value || null, Date.now(), scope.tenantId)
-      .run();
+    if (brandStylePreference !== undefined && scope.tenantId) {
+      await persistTenantBrandStylePreference(
+        env,
+        scope.tenantId,
+        brandStylePreference,
+      );
+    }
+    if (raw !== undefined) {
+      await env.DB.prepare(
+        `INSERT INTO business_settings (key, value, updated_at, tenant_key_id)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, tenant_key_id = excluded.tenant_key_id`,
+      )
+        .bind(settingKey, value || null, Date.now(), scope.tenantId)
+        .run();
+    }
 
     return Response.json({
       success: true,
-      settings: { brand_logo_url: value || null },
+      settings: {
+        ...(raw === undefined ? {} : { brand_logo_url: value || null }),
+        ...(brandStylePreference === undefined
+          ? {}
+          : { brand_style_preference: brandStylePreference }),
+      },
     });
   } catch (error) {
     console.error("Failed to save business settings to D1.", error);

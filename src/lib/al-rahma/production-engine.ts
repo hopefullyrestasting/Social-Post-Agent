@@ -35,6 +35,7 @@ import {
 } from "./strict-design-rules";
 import { OverlayOptions, OverlaySystem } from "./overlay-system";
 import { QualityGate, QualityGateReport } from "./quality-gate";
+import { sanitizeOverlayOptions } from "./output-sanitizer";
 
 export interface ProductionRequest {
   product: ProductDetails;
@@ -316,7 +317,8 @@ export class ProductionEngine {
       blockers.push(promotionEvaluation.reason);
     }
 
-    const svgOverlay = OverlaySystem.generateOverlaySvg(overlayOptions);
+    const safeOverlayOptions = sanitizeOverlayOptions(overlayOptions);
+    const svgOverlay = OverlaySystem.generateOverlaySvg(safeOverlayOptions);
     assertNoLegacyBrandLeak(svgOverlay, brand);
     const svgDataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
       svgOverlay,

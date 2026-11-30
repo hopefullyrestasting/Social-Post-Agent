@@ -9,10 +9,16 @@ import { onRequestPost as postProducts } from "../functions/api/db/products";
 import { onRequestGet as getCampaigns } from "../functions/api/db/campaigns";
 import { onRequestPost as runCampaign } from "../functions/api/db/campaigns/run";
 import { onRequestGet as getStats } from "../functions/api/db/stats";
+import { onRequestGet as getSettings, onRequestPost as postSettings } from "../functions/api/db/settings";
 import {
   generationStateFromRow,
   leaseGenerationSlot,
+  parseTenantBrandStylePreference,
+  persistTenantBrandStylePreference,
+  readTenantBrandStylePreference,
   releaseGenerationSlot,
+  tenantSettingKey,
+  type TenantEnv,
 } from "../functions/api/_tenant";
 
 type BV = string | number | null;
@@ -68,6 +74,11 @@ class MockDB {
     }
     if (s.includes("count(*)") && s.includes("activation_keys")) {
       return { count: this.activationKeys.length } as T;
+    }
+    if (s.includes("from business_settings") && s.includes("tenant_key_id = ?")) {
+      return (this.settings.find((row) =>
+        row.key === v[0] && row.tenant_key_id === v[1],
+      ) ?? null) as T | null;
     }
     if (s.includes("from brands") && s.includes("slug = ?")) {
       return (this.brands.find((r) => r.slug === v[0]) ?? null) as T | null;
@@ -248,7 +259,12 @@ class MockDB {
       return { success: true, meta: { changes: 1 } };
     }
     if (s.startsWith("insert into business_settings") || s.startsWith("update business_settings")) {
-      this.settings.push({ key: v[0], value: v[1], tenant_key_id: v[3] });
+      const current = this.settings.find((row) => row.key === v[0]);
+      if (current && current.tenant_key_id !== v[3]) {
+        return { success: true, meta: { changes: 0 } };
+      }
+      if (current) Object.assign(current, { value: v[1], tenant_key_id: v[3] });
+      else this.settings.push({ key: v[0], value: v[1], tenant_key_id: v[3] });
       return { success: true, meta: { changes: 1 } };
     }
     return { success: true, meta: { changes: 0 } };
@@ -665,6 +681,73 @@ async function run() {
   assert.ok(
     !(otherGallery.campaigns as any[]).some((c) => c.id === "gallery-c1"),
     "gallery data remains tenant scoped",
+  );
+
+  const tenantAId = String(db.activationKeys.find((row) => row.label === "A")?.id);
+  const tenantBId = String(db.activationKeys.find((row) => row.label === "B")?.id);
+  const preferenceEnv = { DB: db } as unknown as TenantEnv;
+  const savedPreference = await postSettings(ctx({ DB: db }, "https://x/api/db/settings", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-access-key": keyB },
+    body: JSON.stringify({
+      brand_style_preference: { preferredSlot: 2, layoutPreference: "contextual" },
+    }),
+  }));
+  assert.equal(savedPreference.status, 200, "locked tenant may save visual preferences");
+  const loadedPreference = await json(await getSettings(ctx(
+    { DB: db },
+    "https://x/api/db/settings",
+    { headers: { "x-access-key": keyB } },
+  )));
+  assert.deepEqual(loadedPreference.settings.brand_style_preference, {
+    preferredSlot: 2,
+    layoutPreference: "contextual",
+  });
+  const unlockedKey = await provisionKey(db, "PreferenceUnlocked");
+  const unlockedPreference = await postSettings(ctx({ DB: db }, "https://x/api/db/settings", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-access-key": unlockedKey },
+    body: JSON.stringify({
+      brand_style_preference: { preferredSlot: 1, layoutPreference: "centered" },
+    }),
+  }));
+  assert.equal(unlockedPreference.status, 403, "visual preferences require the one-time brand lock");
+
+  await persistTenantBrandStylePreference(preferenceEnv, tenantAId, {
+    preferredSlot: 2,
+    layoutPreference: "contextual",
+  });
+  await persistTenantBrandStylePreference(preferenceEnv, tenantBId, {
+    preferredSlot: 1,
+    layoutPreference: "centered",
+  });
+  assert.deepEqual(
+    await readTenantBrandStylePreference(preferenceEnv, tenantAId),
+    { preferredSlot: 2, layoutPreference: "contextual" },
+  );
+  assert.deepEqual(
+    await readTenantBrandStylePreference(preferenceEnv, tenantBId),
+    { preferredSlot: 1, layoutPreference: "centered" },
+  );
+  assert.deepEqual(
+    parseTenantBrandStylePreference({ preferredSlot: 1, layoutPreference: "contextual" }),
+    { preferredSlot: 1, layoutPreference: "contextual" },
+    "slot and layout preferences are independent hints",
+  );
+  const collisionKey = tenantSettingKey("collision-tenant", "brand_style_preference");
+  db.settings.push({
+    key: collisionKey,
+    value: '{"preferredSlot":2}',
+    tenant_key_id: tenantBId,
+  });
+  await assert.rejects(
+    persistTenantBrandStylePreference(preferenceEnv, "collision-tenant", { preferredSlot: 1 }),
+    /Unable to persist tenant brand style preference/,
+  );
+  assert.equal(
+    db.settings.find((row) => row.key === collisionKey)?.value,
+    '{"preferredSlot":2}',
+    "a preference collision must not overwrite another tenant's setting",
   );
 
   console.log("multi-tenant phase4 tests passed");
