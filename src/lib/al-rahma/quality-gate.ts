@@ -1,7 +1,8 @@
 ﻿import { GeneratedArabicCopy, ProductDetails } from "./arabic-copywriter";
 import { AL_RAHMA_BRAND_CONFIG, buildBrandConfigFromTenant, type BrandConfig, type TenantBrandContext } from "./brand-core";
 import { OccasionGreetingInput, PromotionEvaluation } from "./commercial";
-import { OverlayOptions } from "./overlay-system";
+import { resolveHeadlineLines, type OverlayOptions } from "./overlay-system";
+import { normalizeForCompare } from "./headline-normalization";
 import { isSafeOfferText, isSafeSalesLine, isValidPriceText } from "./studio-fields";
 import {
   containsArabicScript,
@@ -85,6 +86,34 @@ export class QualityGate {
         : `يفضل تعديل العنوان (${wordsInHeadline} كلمات)`,
     });
     if (!headlineOk) warnings.push("يفضل اختيار عنوان أوضح.");
+
+    const resolvedHeadlineLines = resolveHeadlineLines(
+      visual?.headlineLines,
+      visual?.headline ?? copy.headline,
+      visual?.benefitLine ?? copy.benefitLine,
+    );
+    const headlineLineValues = [
+      resolvedHeadlineLines.line1,
+      resolvedHeadlineLines.line2,
+      resolvedHeadlineLines.line3,
+    ].filter((line): line is string => Boolean(line));
+    const headlineLinesDistinct = Boolean(resolvedHeadlineLines.line1?.trim()) &&
+      headlineLineValues.every((line, index) => {
+        const normalized = normalizeForCompare(line);
+        return normalized.length > 0 && !headlineLineValues
+          .slice(0, index)
+          .some((earlier) => normalizeForCompare(earlier).includes(normalized));
+      });
+    checks.push({
+      checkName: "Headline Lines Distinct and Primary Present",
+      category: "visual",
+      passed: headlineLinesDistinct,
+      score: headlineLinesDistinct ? 100 : 0,
+      message: headlineLinesDistinct
+        ? "العنوان الأساسي واضح والأسطر غير مكررة."
+        : "يجب توفير السطر الأساسي وإزالة العناوين المتكررة.",
+    });
+    if (!headlineLinesDistinct) errors.push("أسطر العنوان يجب أن تكون مميزة مع وجود السطر الأساسي.");
 
     // 2. Hook
     const hasHook = copy.hook.trim().length >= 10;

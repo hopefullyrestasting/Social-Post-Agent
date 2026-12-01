@@ -15,6 +15,7 @@
  */
 
 import { createAdZones } from "./layout-geometry";
+import { normalizeForCompare } from "./headline-normalization";
 import type { ProductVisualCommercialBrief } from "./product-visual-brief";
 
 export const DESIGN_RULE_IDS = [
@@ -326,7 +327,10 @@ export interface DesignHeadlinePlan {
 
 function distinct(value: string, ...used: string[]): string {
   const trimmed = value.trim();
-  return trimmed && !used.some((item) => item.trim() === trimmed) ? trimmed : "";
+  const normalized = normalizeForCompare(trimmed);
+  return normalized && !used.some((item) => normalizeForCompare(item).includes(normalized))
+    ? trimmed
+    : "";
 }
 
 /**

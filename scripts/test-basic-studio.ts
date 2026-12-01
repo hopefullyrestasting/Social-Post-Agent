@@ -29,7 +29,7 @@ import {
   creativeSlotRecipe,
   headlinePlanForSlot,
 } from "../src/lib/al-rahma/design-library";
-import { OverlaySystem } from "../src/lib/al-rahma/overlay-system";
+import { OverlaySystem, resolveHeadlineLines } from "../src/lib/al-rahma/overlay-system";
 import { parseProductVisualBrief } from "../src/lib/al-rahma/product-visual-brief";
 import { ProductionEngine } from "../src/lib/al-rahma/production-engine";
 import { QualityGate } from "../src/lib/al-rahma/quality-gate";
@@ -38,6 +38,7 @@ import {
   sanitizeGeneratedCopy,
   sanitizeOverlayOptions,
 } from "../src/lib/al-rahma/output-sanitizer";
+import { normalizeForCompare } from "../src/lib/al-rahma/headline-normalization";
 import { LANGUAGES, I18N, languageDirection, translate } from "../src/lib/al-rahma/i18n";
 import {
   buildStudioSalesLine,
@@ -432,6 +433,19 @@ function testOutputSanitizer() {
   assert.equal(cleanOverlay.priceText, "450");
   assert.equal(cleanOverlay.offerText, "20% off this week");
   assert.equal(cleanOverlay.headlineLines?.line2, undefined);
+  assert.equal(normalizeForCompare("Café, FRESH!"), "cafe fresh");
+  assert.equal(normalizeForCompare("إِبريقٌ جَميلة؟"), normalizeForCompare("ابريق جميله!"));
+  assert.equal(normalizeForCompare("على الطاولة"), normalizeForCompare("علي الطاوله"));
+  const arabicDuplicateOverlay = sanitizeOverlayOptions({
+    brand: AL_RAHMA_BRAND_CONFIG,
+    headlineLines: {
+      line1: "إِبريقٌ جَميلة؟",
+      line2: "ابريق جميله!",
+      line3: "جميله",
+    },
+  });
+  assert.equal(arabicDuplicateOverlay.headlineLines?.line2, undefined);
+  assert.equal(arabicDuplicateOverlay.headlineLines?.line3, undefined);
   const sharedHeadlinePrefix = "Stoneware Coffee Mug brings a polished and practical look to daily coffee moments for every kind of home";
   const truncatedDuplicateOverlay = sanitizeOverlayOptions({
     brand: englishBrand,
@@ -444,6 +458,31 @@ function testOutputSanitizer() {
   });
   assert.ok(truncatedDuplicateOverlay.headlineLines?.line1);
   assert.equal(truncatedDuplicateOverlay.headlineLines?.line2, undefined);
+  const identicalHeadline = "Fresh coffee daily";
+  for (const slot of [1, 2] as const) {
+    const sameHeadlinePlan = headlinePlanForSlot(slot, {
+      productName: identicalHeadline,
+      headline: identicalHeadline,
+      benefitLine: identicalHeadline,
+      salesLine: identicalHeadline,
+    });
+    const explicitHeadlineSvg = OverlaySystem.generateOverlaySvg({
+      brand: englishBrand,
+      width: 1080,
+      height: 1920,
+      headline: identicalHeadline,
+      benefitLine: identicalHeadline,
+      headlineLines: sameHeadlinePlan,
+      designSlot: slot,
+    });
+    assert.match(explicitHeadlineSvg, /id="headline-line-1"/);
+    assert.doesNotMatch(explicitHeadlineSvg, /id="headline-line-2"/);
+  }
+  assert.deepEqual(
+    resolveHeadlineLines({ line1: "Fresh coffee", line2: "" }, "Fallback title", "Fallback benefit"),
+    { line1: "Fresh coffee" },
+    "explicit headline lines must not fall back to headline or benefit copy",
+  );
   assert.equal(containsArabicScript("\u0750"), true, "Arabic-script detection includes supplementary blocks");
   const unsafeOverlay = sanitizeOverlayOptions({
     brand: englishBrand,
@@ -477,6 +516,16 @@ function testOutputSanitizer() {
   );
   assert.equal(
     unsafeReport.checks.find((check) => check.checkName === "English Copy Has No Arabic Script")?.passed,
+    false,
+  );
+  const missingPrimaryHeadlineReport = QualityGate.evaluate(cleanCopy, product, {
+    ...cleanOverlay,
+    headlineLines: { line1: "", line2: "A secondary headline" },
+  });
+  assert.equal(
+    missingPrimaryHeadlineReport.checks.find(
+      (check) => check.checkName === "Headline Lines Distinct and Primary Present",
+    )?.passed,
     false,
   );
 }
@@ -527,6 +576,18 @@ function testDesignLibraryContract() {
         line === sharedInput.verifiedBenefit || line === sharedInput.headline ||
         line === sharedInput.productName, `headline line must reuse supplied text: ${line}`);
     }
+  }
+  const duplicateInput = {
+    productName: "Fresh coffee daily",
+    headline: "Fresh coffee, daily!",
+    benefitLine: "fresh COFFEE daily",
+    salesLine: "FRESH coffee daily!!!",
+    verifiedBenefit: "Fresh coffee daily.",
+  };
+  for (const slot of [1, 2] as const) {
+    const plan = headlinePlanForSlot(slot, duplicateInput);
+    assert.equal(plan.line2, "", `slot ${slot} should drop a normalized duplicate`);
+    assert.equal(plan.line3, "", `slot ${slot} should drop a normalized duplicate`);
   }
 
   const rtlAnchors = commercialBadgeAnchors(660, "rtl");

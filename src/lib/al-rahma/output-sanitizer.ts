@@ -3,6 +3,7 @@ import {
   isValidPriceText,
   sanitizeOfferText,
 } from "./studio-fields";
+import { normalizeForCompare } from "./headline-normalization";
 import type { OverlayOptions } from "./overlay-system";
 
 export interface GeneratedCopyFields {
@@ -154,11 +155,12 @@ export function sanitizeOverlayOptions<T extends OverlayOptions>(options: T): T 
     (locale === "ar" || !containsArabicScript(normalizedOffer));
 
   const safeHeadline = safeOverlayText(options.headline, locale, 100);
-  const seenHeadlineLines = new Set<string>();
+  const seenHeadlineLines: string[] = [];
   const sanitizeDistinctHeadlineLine = (value: string | undefined): string | undefined => {
     const line = safeOverlayText(value, locale, 80);
-    if (!line || seenHeadlineLines.has(line)) return undefined;
-    seenHeadlineLines.add(line);
+    const normalized = normalizeForCompare(line);
+    if (!normalized || seenHeadlineLines.some((seen) => seen.includes(normalized))) return undefined;
+    seenHeadlineLines.push(normalized);
     return line;
   };
   const headlineLines = options.headlineLines

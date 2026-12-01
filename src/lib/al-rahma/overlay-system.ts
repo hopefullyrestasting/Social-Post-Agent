@@ -22,6 +22,7 @@ import {
 import { isSafeOfferText, isValidPriceText, sanitizeOfferText } from "./studio-fields";
 import { escapeXml } from "./svg-utils";
 import { sanitizeOverlayOptions } from "./output-sanitizer";
+import { normalizeForCompare } from "./headline-normalization";
 
 export type { DesignerTemplate } from "./background-provider";
 
@@ -32,6 +33,33 @@ export interface HeadlineLines {
   line2?: string;
   /** Line 3 (42px, crisp white). Sub-headline / verified benefit. */
   line3?: string;
+}
+
+export function resolveHeadlineLines(
+  lines: HeadlineLines | undefined,
+  headline: string | undefined,
+  benefitLine: string | undefined,
+): HeadlineLines {
+  const candidates = lines === undefined
+    ? {
+        line1: headline || benefitLine,
+        line2: benefitLine,
+        line3: undefined,
+      }
+    : lines;
+  const resolved: HeadlineLines = {};
+  const seen: string[] = [];
+
+  for (const key of ["line1", "line2", "line3"] as const) {
+    const value = candidates[key]?.trim();
+    if (!value) continue;
+    const normalized = normalizeForCompare(value);
+    if (!normalized || seen.some((earlier) => earlier.includes(normalized))) continue;
+    resolved[key] = value;
+    seen.push(normalized);
+  }
+
+  return resolved;
 }
 
 export interface OverlayOptions {
@@ -234,9 +262,10 @@ function dualToneHeadline(
   designSlot: CreativeSlot,
   direction: TextDirection,
 ): string {
-  const line1 = (lines?.line1 ?? headline ?? "").trim();
-  const line2 = (lines?.line2 ?? benefitLine ?? "").trim();
-  const line3 = (lines?.line3 ?? "").trim();
+  const resolvedLines = resolveHeadlineLines(lines, headline, benefitLine);
+  const line1 = resolvedLines.line1 ?? "";
+  const line2 = resolvedLines.line2 ?? "";
+  const line3 = resolvedLines.line3 ?? "";
   if (!line1 && !line2 && !line3) return "";
 
   // Geometry guard: place the headline inside the reserved upper zone and keep
@@ -550,11 +579,7 @@ export class OverlaySystem {
         sceneImageUrl: stagedImageUrl ?? opts.sceneImageUrl ?? null,
       });
 
-    const headlineLines = opts.headlineLines ?? {
-      line1: headline || benefit || undefined,
-      line2: benefit && benefit !== headline ? benefit : undefined,
-      line3: undefined,
-    };
+    const headlineLines = resolveHeadlineLines(opts.headlineLines, headline, benefit);
 
     const svg = `
       <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" dir="${direction}" data-layout-zones="${zonesCollisionFree ? "collision-free" : "overlap"}" role="img" aria-label="${escapeXml(brand.brandName)}">

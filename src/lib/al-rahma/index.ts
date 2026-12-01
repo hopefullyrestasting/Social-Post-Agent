@@ -4,6 +4,7 @@ export * from "./commercial";
 export * from "./arabic-copywriter";
 export * from "./background-provider";
 export * from "./overlay-system";
+export * from "./headline-normalization";
 export * from "./quality-gate";
 export * from "./production-engine";
 export * from "./i18n";
