@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { onRequestPost as runCampaign } from "../functions/api/db/campaigns/run";
-import { buildProductCompositePrompt } from "../functions/api/ai/product-composite";
 import {
   buildScenePrompt,
   enforceBackgroundOnlyScenePrompt,
@@ -103,7 +102,14 @@ for (const direction of ["rtl", "ltr"] as const) {
     const zones = createAdZones(1080, 1920, {
       price: commercial,
       offer: commercial,
-    });
+    }, direction);
+    assert.ok(zones.productZone.y < zones.headlineZone.y);
+    assert.ok(zones.headlineZone.y + zones.headlineZone.height <= (zones.priceZone?.y ?? zones.brandContactZone.y));
+    assert.equal(
+      zones.logoZone.x,
+      direction === "rtl" ? 835 : 65,
+      "Logo anchor must follow the locale reading direction.",
+    );
     assert.equal(assertZonesDoNotOverlap(zones), true);
     assert.doesNotThrow(() =>
       assertSafeZones({
@@ -243,12 +249,6 @@ assert.match(
   /dir="ltr"/,
 );
 
-const compositePrompt = buildProductCompositePrompt({
-  context: { name: "Acme shampoo", brand: "Acme" },
-});
-assert.match(compositePrompt, /preserve the exact bottle shape/i);
-assert.match(compositePrompt, /pixel-for-pixel/i);
-assert.match(compositePrompt, /No generated text/i);
 assert.match(
   buildScenePrompt("coastal-sunlit-stone-caustics"),
   /no product|no bottle/i,
@@ -272,6 +272,7 @@ assert.match(emblem, /onError=\{\(\) => setFailed\(true\)\}/);
 assert.equal(IDESIGN_STUDIO_CONFIG.faviconUrl, "https://idesign.social/favicon.svg");
 
 const campaignSource = readFileSync(join(root, "functions/api/db/campaigns/run.ts"), "utf8");
+assert.doesNotMatch(campaignSource, /compositeProductScene|conditioningImage/);
 assert.match(campaignSource, /tenantBrand,\s*salesLine: product\.description/);
 assert.match(
   campaignSource,

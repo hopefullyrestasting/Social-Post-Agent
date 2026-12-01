@@ -27,9 +27,6 @@ import {
   onRequestPost as postNanoBananaStage,
 } from "../functions/api/ai/nano-banana-stage";
 import {
-  buildProductCompositePrompt,
-  compositeProductScene,
-  loadReferenceImage,
   onRequestPost as postProductComposite,
 } from "../functions/api/ai/product-composite";
 import { parseProductVisualBrief } from "../src/lib/al-rahma/product-visual-brief";
@@ -183,6 +180,29 @@ function testMimeDetection() {
 }
 
 async function testSceneGeneration() {
+  const perfumePrompt = buildScenePrompt("coastal-sunlit-stone-caustics", {
+    industry: "fragrance",
+    category: "perfume",
+    name: "عطر منعش",
+  });
+  assert.match(perfumePrompt, /luxury fragrance editorial/i);
+
+  const creamPrompt = buildScenePrompt("botanical-horizon-reflection", {
+    industry: "cosmetics",
+    category: "skincare",
+    name: "كريم مرطب",
+  });
+  assert.match(creamPrompt, /hydrated skincare editorial/i);
+
+  const coffeePrompt = buildScenePrompt("noir-basalt-golden-rim", {
+    industry: "food",
+    category: "coffee",
+    name: "كيس قهوة محمصة",
+  }, 2);
+  assert.match(coffeePrompt, /roasted-bean details/i);
+  assert.match(coffeePrompt, /contextual angled composition/i);
+  assert.doesNotMatch(coffeePrompt, /beauty studio|skincare|perfume/i);
+
   const noAi = await generateArtDirectedScene({}, "botanical-horizon-reflection", {
     category: "skincare",
   });
@@ -390,201 +410,24 @@ async function testBackgroundOnlyNanoBanana() {
 
 async function testProductComposite() {
   const reference = `data:image/png;base64,${PNG_BASE64}`;
-
-  const coastalPrompt = buildProductCompositePrompt({
-    styleId: "coastal-sunlit-stone-caustics",
-    context: { category: "perfume", name: "عطر منعش", brand: "عساف" },
-  });
-  assert.match(coastalPrompt, /Commercial luxury product photography/i);
-  // Context guard: industrial/non-beauty products must not get beauty/cosmetics scenes.
-  const industrialPrompt = buildProductCompositePrompt({
-    context: { category: "industrial", name: "محرك سيارة", brand: "أوتو", industry: "automotive" },
-  });
-  assert.match(industrialPrompt, /neutral studio gradient backdrop/i);
-  assert.doesNotMatch(industrialPrompt, /botanical garden|spa energy|beauty retail/i);
-
-  // Context guard: unknown/ambiguous category defaults to neutral, not beauty.
-  const unknownPrompt = buildProductCompositePrompt({
-    context: { category: "misc", name: "منتج غير مصنف" },
-  });
-  assert.match(unknownPrompt, /neutral studio gradient backdrop/i);
-  // Context guard: beauty category should still be allowed to use style env.
-  const beautyPrompt = buildProductCompositePrompt({
-    styleId: "coastal-sunlit-stone-caustics",
-    context: { category: "perfume", name: "عطر", brand: "براند", industry: "beauty" },
-  });
-  assert.doesNotMatch(beautyPrompt, /neutral studio gradient backdrop/i);
-
-
-  assert.match(coastalPrompt, /reference image/i);
-  assert.match(coastalPrompt, /Strictly preserve the exact bottle shape/i);
-  assert.match(coastalPrompt, /upper 35%.*clean, open, and softly lit/i);
-  assert.match(coastalPrompt, /bottom 12%.*darker/i);
-  assert.match(coastalPrompt, /sun-drenched rough coastal sandstone/i);
-  assert.match(coastalPrompt, /deep blue Mediterranean sea/i);
-  assert.match(coastalPrompt, /No generated text, no watermarks, no extra bottles/i);
-
-  const compositeSlot1 = buildProductCompositePrompt({
-    styleId: "coastal-sunlit-stone-caustics",
-    context: { category: "perfume", name: "عطر منعش", brand: "عساف" },
-    slot: 1,
-  });
-  const compositeSlot2 = buildProductCompositePrompt({
-    styleId: "coastal-sunlit-stone-caustics",
-    context: { category: "perfume", name: "عطر منعش", brand: "عساف" },
-    slot: 2,
-  });
-  assert.match(compositeSlot1, /SLOT hero-clean/);
-  assert.match(compositeSlot2, /SLOT contextual-angle/);
-  assert.notEqual(compositeSlot1, compositeSlot2, "composite slots must prescribe visibly different treatments.");
-  assert.match(compositeSlot1, /Keep the authentic product as the unmistakable hero/i);
-  assert.match(compositeSlot1, /no garbled pseudo-script/i);
-  assert.match(compositeSlot1, /no generated price tags/i);
-
-  const botanicalPrompt = buildProductCompositePrompt({
-    styleId: "botanical-horizon-reflection",
-    context: { category: "skincare", name: "كريم", brand: "إيفا" },
-  });
-  assert.match(botanicalPrompt, /glossy mirror floor/i);
-  assert.match(botanicalPrompt, /fresh mint and botanical leaves/i);
-  assert.match(botanicalPrompt, /soft floating clouds/i);
-
-  const noirPrompt = buildProductCompositePrompt({
-    styleId: "noir-basalt-golden-rim",
-    context: { category: "perfume", name: "عود", brand: "خامرية" },
-  });
-  assert.match(noirPrompt, /dark architectural basalt stone slab/i);
-  assert.match(noirPrompt, /warm golden-amber rim light/i);
-
-  const offline = await compositeProductScene({}, reference, { category: "skincare" });
-  assert.equal(offline.provider, "unavailable");
-  assert.equal(offline.image, null);
-  assert.equal(offline.usedReference, false);
-  assert.equal(offline.aiComposite, false);
-  assert.equal(offline.containsProduct, false);
-  assert.ok(offline.fallbackReason);
-
-  const loaded = await loadReferenceImage(reference);
-  assert.ok(loaded && loaded.bytes.length > 0, "Data URI reference must decode to bytes.");
-  assert.equal(loaded?.mime, "image/png");
-  assert.equal(await loadReferenceImage("http://127.0.0.1/private-packshot.png"), null, "Private/local reference hosts must be blocked.");
-
-  const originalFetch = globalThis.fetch;
-  let sentUrl = "";
-  let sentBody = "";
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    sentUrl = String(input);
-    sentBody = String(init?.body ?? "");
-    return new Response(
-      JSON.stringify({
-        candidates: [
-          {
-            content: {
-              parts: [{ inlineData: { mimeType: "image/png", data: "Z2VuaW1n" } }],
-            },
-          },
-        ],
-      }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
-    );
-  }) as typeof fetch;
-
-  try {
-    const gemini = await compositeProductScene(
-      { GEMINI_API_KEY: "test-key" },
-      reference,
-      { category: "haircare" },
-      { styleId: "coastal-sunlit-stone-caustics" },
-    );
-    assert.equal(gemini.provider, "gemini-image-edit");
-    assert.equal(gemini.model, "gemini-2.5-flash-image");
-    assert.equal(gemini.usedReference, true);
-    assert.equal(gemini.aiComposite, true);
-    assert.equal(gemini.containsProduct, true);
-    assert.ok(String(gemini.image).startsWith("data:image/png;base64,"));
-    assert.match(sentUrl, /gemini-2\.5-flash-image/);
-    assert.equal(sentBody.includes(PNG_BASE64), true, "The authentic packshot must be sent as reference.");
-    assert.match(sentBody, /Strictly preserve the exact bottle shape/i);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-
-  const aiCalls: { model: string; input: Record<string, unknown> }[] = [];
-  let multipartText = "";
-  const workers = await compositeProductScene(
-    {
-      AI: {
-        run: async (model: string, input: Record<string, unknown>) => {
-          aiCalls.push({ model, input });
-          const multipart = input.multipart as { body?: ReadableStream; contentType?: string } | undefined;
-          if (multipart?.body) {
-            multipartText = await new Response(multipart.body).text();
-          }
-          return { image: PNG_BASE64 };
-        },
-      },
-    },
-    reference,
-    { category: "skincare" },
-    { styleId: "botanical-horizon-reflection" },
-  );
-  assert.equal(workers.provider, "workers-ai-img2img");
-  assert.equal(workers.model, "@cf/black-forest-labs/flux-2-klein-4b");
-  assert.equal(workers.usedReference, true);
-  assert.equal(aiCalls[0].model, "@cf/black-forest-labs/flux-2-klein-4b");
-  assert.match(multipartText, /name="input_image_0"; filename="authentic-packshot\.png"/);
-  assert.match(multipartText, /name="prompt"/);
-  assert.match(multipartText, /Strictly preserve the exact bottle shape/i);
-  assert.match(multipartText, /upper 35%/i);
-  assert.match(multipartText, /bottom 12%/i);
-  assert.match(multipartText, /name="width"\r\n\r\n768/);
-  assert.match(multipartText, /name="height"\r\n\r\n1344/);
-  assert.ok(String(workers.image).startsWith("data:image/png;base64,"));
-
-  const retryCalls: { model: string }[] = [];
-  const retried = await compositeProductScene(
-    {
-      AI: {
-        run: async (model: string) => {
-          retryCalls.push({ model });
-          if (model === "@cf/black-forest-labs/flux-2-klein-4b") {
-            throw new Error("edit model unavailable");
-          }
-          return { image: PNG_BASE64 };
-        },
-      },
-    },
-    reference,
-    { category: "skincare" },
-    { styleId: "noir-basalt-golden-rim" },
-  );
-  assert.equal(retried.provider, "workers-ai-img2img");
-  assert.equal(retried.model, "@cf/black-forest-labs/flux-2-klein-9b");
-  assert.equal(retried.usedReference, true);
-  assert.ok(retryCalls.some((call) => call.model === "@cf/black-forest-labs/flux-2-klein-9b"));
-
-  const missing = await postProductComposite({
-    request: new Request("https://example.test/api/ai/product-composite", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    }),
-    env: {},
-  } as any);
-  assert.equal(missing.status, 400);
-
-  const unavailable = await postProductComposite({
+  let modelCalls = 0;
+  const disabled = await postProductComposite({
     request: new Request("https://example.test/api/ai/product-composite", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ imageUrl: reference, styleId: "coastal-sunlit-stone-caustics" }),
     }),
-    env: {},
+    env: {
+      AI: { run: async () => { modelCalls += 1; return { image: PNG_BASE64 }; } },
+      GEMINI_API_KEY: "test-key",
+    },
   } as any);
-  assert.equal(unavailable.status, 502);
-  const unavailableBody = (await unavailable.json()) as Record<string, unknown>;
-  assert.equal(unavailableBody.fallback, true);
-  assert.equal(unavailableBody.provider, "unavailable");
+  assert.equal(disabled.status, 410);
+  const disabledBody = (await disabled.json()) as Record<string, unknown>;
+  assert.equal(disabledBody.usedReference, false);
+  assert.equal(disabledBody.containsProduct, false);
+  assert.equal(disabledBody.aiComposite, false);
+  assert.equal(modelCalls, 0, "The legacy HTTP endpoint must not call a generative model.");
 }
 
 async function run() {
@@ -599,7 +442,7 @@ async function run() {
   testAdminProtection();
 
   console.log(
-    "Phase 16 tests passed: 4 rotating luxury art directions (Coastal Sunlit Stone & Caustics, Botanical Horizon Reflection, Noir Basalt & Golden Rim-Light), distinct variant pairs, design-library slot directives, guarded visual-brief staging, color-adapted prompts with anti-clutter/no-garbled-text guards, deterministic inline fallbacks, background-only Nano Banana, reference-conditioned product compositing (Gemini/HF/Workers AI klein with timeout-safe retries), harvest safety, and admin protection.",
+    "Phase 16 tests passed: rotating art directions, industry-specific coffee scene prompts, distinct variant pairs, guarded visual briefs, deterministic fallbacks, background-only Nano Banana, disabled reference editing, harvest safety, and admin protection.",
   );
 }
 

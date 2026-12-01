@@ -35,7 +35,7 @@ export interface DesignRule {
   titleEn: string;
   /** Short human-readable principle used by UI/tests. */
   principle: string;
-  /** Compact directive appended to reference-conditioned image prompts. */
+  /** Compact directive appended to text-only scene-generation prompts. */
   promptDirective: string;
   /** Background-only form: no product may be painted into the plate. */
   backgroundPromptDirective: string;
@@ -68,9 +68,9 @@ export const DESIGN_RULES: Record<DesignRuleId, DesignRule> = {
     promptDirective:
       "Reserve calm, high-contrast negative space for later typography; no visual noise, no generated letters, no numbers, no Arabic script, no garbled pseudo-script, no watermarks and no overlapping props in the upper or lower text zones.",
     backgroundPromptDirective:
-      "Reserve calm, high-contrast negative space in the upper and lower zones for later typography; no visual noise, no generated letters, no numbers, no Arabic script, no garbled pseudo-script and no watermarks.",
+      "Keep the top logo safe area and the dedicated lower copy/contact zones calm and free of props; no visual noise, no generated letters, no numbers, no Arabic script, no garbled pseudo-script and no watermarks.",
     layoutDirective:
-      "Place headline lines in the calm upper zone and optional commercial metadata in the bounded lower zone, clear of the product and emblem.",
+      "Place headline lines only in the dedicated zone below the product; keep optional commercial metadata below the headline and contact information in the footer.",
   },
   "conditional-commercial-integrity": {
     order: 3,
@@ -367,8 +367,8 @@ export function headlinePlanForSlot(
 export const DESIGN_LAYOUT = {
   /** Stable lower-zone anchor for operator price/offer metadata. */
   commercialBadgeY: 1480,
-  /** Upper text block starts here; slot treatments offset within this zone. */
-  headlineTopY: 290,
+  /** Below-product text block starts here on the 1080x1920 canvas. */
+  headlineTopY: 1229,
   /** Bottom contact vignette begins here on the 1080x1920 canvas. */
   contactBarY: 1770,
 } as const;

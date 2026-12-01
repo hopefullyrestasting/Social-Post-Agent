@@ -64,7 +64,6 @@ type RowStatus = "idle" | "uploading" | "saved" | "error";
 
 type RowState = {
   prepared: PreparedImage | null;
-  autoCutout: boolean;
   status: RowStatus;
   message: string;
 };
@@ -87,7 +86,6 @@ const MAX_BULK_FILES = 15;
 
 const EMPTY_ROW: RowState = {
   prepared: null,
-  autoCutout: true,
   status: "idle",
   message: "",
 };
@@ -200,13 +198,11 @@ const STATUS_LABELS: Record<RowStatus, string> = {
 async function postAsset(
   productId: string,
   prepared: PreparedImage,
-  autoCutout: boolean,
   sourceUrl: string,
 ): Promise<{ body: UploadResponse; previewMode: boolean }> {
   const form = new FormData();
   form.append("productId", productId);
   form.append("imageFile", prepared.blob, prepared.name);
-  form.append("autoCutout", autoCutout ? "true" : "false");
   if (sourceUrl) form.append("sourceUrl", sourceUrl);
 
   const response = await fetch("/api/assets/upload", {
@@ -409,7 +405,6 @@ export default function ProductAssetManager({ pendingCount, onVerified }: Props)
       const { body, previewMode } = await postAsset(
         product.id,
         row.prepared,
-        row.autoCutout,
         trimmedSource,
       );
       const cutoutNote = body.cutout?.applied
@@ -554,7 +549,6 @@ export default function ProductAssetManager({ pendingCount, onVerified }: Props)
         const { body, previewMode } = await postAsset(
           row.productId,
           row.prepared!,
-          true,
           trimmedSource,
         );
         saved += 1;
@@ -992,19 +986,6 @@ export default function ProductAssetManager({ pendingCount, onVerified }: Props)
                             void handleSingleFile(event, product.id)
                           }
                         />
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                        <input
-                          type="checkbox"
-                          checked={row.autoCutout}
-                          onChange={(event) =>
-                            updateRow(product.id, {
-                              autoCutout: event.target.checked,
-                            })
-                          }
-                          className="h-4 w-4"
-                        />
-                        قص الخلفية تلقائياً
                       </label>
                       <button
                         type="button"

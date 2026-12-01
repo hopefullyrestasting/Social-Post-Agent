@@ -192,7 +192,35 @@ async function removeWhiteBackground(dataUrl: string): Promise<string> {
   return await cutoutProductPackshot(dataUrl);
 }
 
-async function fetchAsDataUrl(url: string, isPackshot = false): Promise<string | null> {
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", copy.buffer);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function verifyEmbeddedPackshotHashes(svg: string): Promise<void> {
+  const tags = Array.from(svg.matchAll(/<image\b[^>]*\bdata-immutable-source=["']true["'][^>]*\/?>/gi));
+  for (const [tag] of tags) {
+    const source = tag.match(/\b(?:href|xlink:href)=["']([^"']+)["']/i)?.[1];
+    const expected = tag.match(/\bdata-source-sha256=["']([a-f0-9]{64})["']/i)?.[1]?.toLowerCase();
+    if (!source || !expected) throw new Error("Immutable product source is missing its image reference or SHA-256.");
+    if (!source.startsWith("data:")) continue;
+    const match = source.match(/^data:[^;,]+;base64,([A-Za-z0-9+/=\r\n]+)$/i);
+    if (!match) throw new Error("Immutable product source data URI is not base64 encoded.");
+    const binary = atob((match[1] ?? "").replace(/\s/g, ""));
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    if ((await sha256Hex(bytes)) !== expected) {
+      throw new Error("Immutable product source SHA-256 verification failed.");
+    }
+  }
+}
+
+async function fetchAsDataUrl(
+  url: string,
+  cleanPackshot = false,
+  expectedSha256?: string,
+): Promise<string | null> {
   const candidates = /^https?:\/\//i.test(url)
     ? [toProxyUrl(url), url]
     : [url];
@@ -206,12 +234,21 @@ async function fetchAsDataUrl(url: string, isPackshot = false): Promise<string |
       });
       if (!response.ok) continue;
       const blob = await response.blob();
+      if (expectedSha256) {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        if ((await sha256Hex(bytes)) !== expectedSha256.toLowerCase()) {
+          throw new Error("Immutable product source SHA-256 verification failed.");
+        }
+      }
       let dataUrl = await blobToDataUrl(blob);
-      if (isPackshot) {
+      if (cleanPackshot) {
         dataUrl = await removeWhiteBackground(dataUrl);
       }
       return dataUrl;
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("SHA-256 verification failed")) {
+        throw error;
+      }
       // try next candidate (proxy first, then direct as fallback)
     }
   }
@@ -230,19 +267,28 @@ async function inlineExternalImages(svg: string): Promise<string> {
     const tag = m[0];
     const url = m[1];
     const isPackshot = /data-packshot=["']true["']/.test(tag) || /id=["']packshot["']/.test(tag);
-    return { tag, url, isPackshot };
+    const immutable = /data-immutable-source=["']true["']/i.test(tag);
+    const expectedSha256 = tag.match(/\bdata-source-sha256=["']([a-f0-9]{64})["']/i)?.[1];
+    if (immutable && !expectedSha256) {
+      throw new Error("Immutable product source is missing its SHA-256.");
+    }
+    return { tag, url, isPackshot, immutable, expectedSha256 };
   });
 
-  const uniqueKeys = new Map<string, { url: string; isPackshot: boolean }>();
+  const uniqueKeys = new Map<string, { url: string; isPackshot: boolean; immutable: boolean; expectedSha256?: string }>();
   for (const t of tasks) {
-    const key = `${t.isPackshot ? "p" : "s"}::${t.url}`;
-    if (!uniqueKeys.has(key)) uniqueKeys.set(key, { url: t.url, isPackshot: t.isPackshot });
+    const key = `${t.isPackshot ? "p" : "s"}::${t.url}::${t.expectedSha256 ?? ""}`;
+    if (!uniqueKeys.has(key)) uniqueKeys.set(key, t);
   }
 
   const replacements = new Map<string, string>();
   await Promise.all(
     Array.from(uniqueKeys.entries()).map(async ([key, info]) => {
-      const dataUrl = await fetchAsDataUrl(info.url, info.isPackshot);
+      const dataUrl = await fetchAsDataUrl(
+        info.url,
+        info.isPackshot && !info.immutable,
+        info.immutable ? info.expectedSha256 : undefined,
+      );
       if (dataUrl) replacements.set(key, dataUrl);
     }),
   );
@@ -368,6 +414,7 @@ export async function svgToPngBlob(
   width = WIDTH,
   height = HEIGHT,
 ): Promise<Blob> {
+  await verifyEmbeddedPackshotHashes(svgMarkup);
   const inlined = await inlineExternalImages(svgMarkup);
 
   const imageTags = Array.from(inlined.matchAll(/<image\b[^>]*\/?>/gi)).map(

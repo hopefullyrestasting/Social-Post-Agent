@@ -28,7 +28,7 @@ const INDUSTRY_ART_DIRECTIONS: Record<IndustryArtDirectionId, IndustryArtDirecti
     lighting: "soft directional daylight with refined glass highlights and a restrained warm rim",
     surfaces: "tactile travertine, honed stone, clear glass, or softly reflective metal",
     composition: "one authentic hero product, upright and label-forward, with shallow editorial depth",
-    negativeSpace: "keep the upper 35% uncluttered for headline copy and the lower 12% darker for contact details",
+    negativeSpace: "keep the top logo safe area uncluttered and reserve the lower copy and contact zones beneath the product",
     copyHooks: {
       ar: ["اختيار عناية يليق بتفاصيل يومك من {{brand}}.", "لمسة عناية مميزة من {{brand}}."],
       en: ["Thoughtful care for your everyday routine from {{brand}}.", "A considered beauty pick from {{brand}}."],
@@ -44,7 +44,7 @@ const INDUSTRY_ART_DIRECTIONS: Record<IndustryArtDirectionId, IndustryArtDirecti
     lighting: "fresh natural daylight with appetizing soft highlights and true-to-life color",
     surfaces: "natural wood, ceramic, linen, stone, or other food-safe tactile surfaces",
     composition: "a clear product-first frame with restrained serving context and no invented ingredients",
-    negativeSpace: "reserve a clean upper 35% for headline copy and a quiet darker lower 12% for contact details",
+    negativeSpace: "keep the top logo safe area clear and reserve quiet copy and contact zones beneath the product",
     copyHooks: {
       ar: ["اختيارات مذاق تناسب لحظاتك من {{brand}}.", "تفاصيل شهية لوقتك من {{brand}}."],
       en: ["Thoughtful flavors for everyday moments from {{brand}}.", "A fresh choice for your table from {{brand}}."],
@@ -60,7 +60,7 @@ const INDUSTRY_ART_DIRECTIONS: Record<IndustryArtDirectionId, IndustryArtDirecti
     lighting: "soft directional editorial light with natural fabric texture and controlled contrast",
     surfaces: "woven textiles, matte stone, brushed wood, or clean garment display materials",
     composition: "show the authentic garment or accessory clearly, with a confident editorial crop",
-    negativeSpace: "leave the upper 35% open for headline copy and the lower 12% visually calm for contact details",
+    negativeSpace: "leave the top logo safe area open and keep copy and contact zones below the product visually calm",
     copyHooks: {
       ar: ["اختيار يعبر عن ذوقك من {{brand}}.", "تفاصيل أسلوب مميزة من {{brand}}."],
       en: ["Personal style for every day from {{brand}}.", "A considered look from {{brand}}."],
@@ -76,7 +76,7 @@ const INDUSTRY_ART_DIRECTIONS: Record<IndustryArtDirectionId, IndustryArtDirecti
     lighting: "balanced natural or cool studio light with legible details and controlled reflections",
     surfaces: "honest wood, matte stone, neutral textiles, or clean technical surfaces",
     composition: "show the complete authentic item in a believable room or workspace, without added interfaces",
-    negativeSpace: "keep the upper 35% free of props for the headline and the lower 12% calm for contact details",
+    negativeSpace: "keep the top logo safe area free of props and the lower copy and contact zones below the product calm",
     copyHooks: {
       ar: ["تفاصيل عملية تضيف ليومك من {{brand}}.", "اختيار مناسب لمساحتك من {{brand}}."],
       en: ["Useful details for everyday living from {{brand}}.", "A considered choice for your space from {{brand}}."],
@@ -92,7 +92,7 @@ const INDUSTRY_ART_DIRECTIONS: Record<IndustryArtDirectionId, IndustryArtDirecti
     lighting: "balanced natural studio light with clear color and one soft grounding shadow",
     surfaces: "neutral matte stone, wood, or restrained tactile surfaces suited to the product",
     composition: "one authentic product as the clear hero, with realistic scale and minimal supporting props",
-    negativeSpace: "reserve the upper 35% for headline copy and keep the lower 12% visually quiet for contact details",
+    negativeSpace: "reserve the top logo safe area and keep the copy and contact zones below the product visually quiet",
     copyHooks: {
       ar: ["اختار المنتج المناسب ليك من {{brand}}.", "نظرة تانية لمنتج مميز من {{brand}}."],
       en: ["Find a product for your needs from {{brand}}.", "A considered product pick from {{brand}}."],

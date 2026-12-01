@@ -144,6 +144,28 @@ function asPngDataUri(bytes: Uint8Array): string {
   return `data:image/png;base64,${base64FromBytes(bytes)}`;
 }
 
+function parseDataImageUri(value: string): { bytes: Uint8Array; contentType: string } | null {
+  const match = value.match(/^data:(image\/(?:png|jpeg|webp|avif));base64,([A-Za-z0-9+/=\r\n]+)$/i);
+  if (!match) return null;
+  const contentType = normalizeImageContentType(match[1] ?? null);
+  if (!contentType) return null;
+  try {
+    const binary = atob((match[2] ?? "").replace(/\s/g, ""));
+    if (!binary || binary.length > MAX_BYTES) return null;
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    return { bytes, contentType };
+  } catch {
+    return null;
+  }
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", copy.buffer);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function extractImageDataUri(result: unknown): Promise<string | null> {
   if (!result) return null;
   if (typeof result === "string") {
@@ -313,6 +335,55 @@ export async function removePackshotBackgroundServer(
   if (apiCutout) return apiCutout;
 
   return null;
+}
+
+export interface PackshotAlphaMask {
+  /** PNG segmentation output; consumers must read its alpha channel only. */
+  maskDataUri: string | null;
+  /** SHA-256 of the exact source image bytes, before segmentation. */
+  sourceSha256: string;
+  sourceMime: string;
+}
+
+export async function createPackshotAlphaMaskFromBytes(
+  env: RemoveBgEnv,
+  bytes: Uint8Array,
+  sourceMime: string,
+): Promise<PackshotAlphaMask | null> {
+  if (!bytes || bytes.length === 0 || bytes.length > MAX_BYTES) return null;
+  if (!ALLOWED_IMAGE_TYPES.has(sourceMime)) return null;
+  const sourceSha256 = await sha256Hex(bytes);
+  const generatedMask = await tryWorkersAi(env, { bytes });
+  return {
+    maskDataUri: generatedMask?.startsWith("data:image/png;base64,")
+      ? generatedMask
+      : null,
+    sourceSha256,
+    sourceMime,
+  };
+}
+
+/**
+ * Creates a separate segmentation layer while retaining the untouched source
+ * bytes as the visible RGB asset. The returned PNG is intended only as an SVG
+ * alpha mask and must never replace the original product layer.
+ */
+export async function createPackshotAlphaMask(
+  env: RemoveBgEnv,
+  imageUrl: string,
+): Promise<PackshotAlphaMask | null> {
+  if (typeof imageUrl !== "string" || !imageUrl.trim()) return null;
+  const source = imageUrl.startsWith("data:image/")
+    ? parseDataImageUri(imageUrl.trim())
+    : await fetchSourceImage(imageUrl.trim());
+  if (!source || source.bytes.length === 0 || source.bytes.length > MAX_BYTES) return null;
+
+  const result = await createPackshotAlphaMaskFromBytes(env, source.bytes, source.contentType);
+  if (!result || result.maskDataUri || imageUrl.startsWith("data:image/")) return result;
+  const removeBgMask = await tryRemoveBgApi(env, imageUrl.trim());
+  return removeBgMask?.startsWith("data:image/png;base64,")
+    ? { ...result, maskDataUri: removeBgMask }
+    : result;
 }
 
 /**

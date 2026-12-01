@@ -48,7 +48,7 @@ export interface ProductionRequest {
    * When provided, used as the scene and the packshot is not duplicated.
    */
   stagedImageUrl?: string | null;
-  /** True when the staged image is a reference-conditioned composite that already contains the product. */
+  /** True only for legacy/imported staged artwork that already contains the product. */
   stagedImageContainsProduct?: boolean;
   /** Uploaded brand logo (URL or data URI) rendered in the top brand badge. */
   brandLogoUrl?: string | null;
@@ -111,6 +111,11 @@ export interface ProductionResult {
     generatedAt: string;
     dimensions: { width: number; height: number };
     productImageUrl: string | null;
+    productIntegrity: {
+      sourceSha256: string | null;
+      alphaMaskAttached: boolean;
+      visibleLayer: "original-source";
+    };
     sourceUrl: string | null;
     verifiedClaims: string[];
     warehouseStockStatus: string;
@@ -288,6 +293,8 @@ export class ProductionEngine {
       showLogo: brand.id === AL_RAHMA_BRAND_CONFIG.id || Boolean(brandLogoUrl),
       brand,
       productImageUrl,
+      productAlphaMaskUrl: product.productAlphaMaskUrl ?? null,
+      productSourceSha256: product.productSourceSha256 ?? null,
       headline: copy.headline,
       benefitLine: copy.benefitLine,
       headlineLines,
@@ -362,6 +369,11 @@ export class ProductionEngine {
         generatedAt: new Date().toISOString(),
         dimensions: { width, height },
         productImageUrl,
+        productIntegrity: {
+          sourceSha256: product.productSourceSha256 ?? null,
+          alphaMaskAttached: Boolean(product.productAlphaMaskUrl),
+          visibleLayer: "original-source",
+        },
         sourceUrl: product.sourceUrl?.trim() || null,
         verifiedClaims,
         warehouseStockStatus: product.warehouseStockStatus ?? "unknown",

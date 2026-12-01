@@ -12,8 +12,10 @@ import {
 import { creativeSlotRecipe } from "../../../../src/lib/al-rahma/design-library";
 import { parseProductVisualBrief } from "../../../../src/lib/al-rahma/product-visual-brief";
 import { pickMarketingText } from "../../../../src/lib/al-rahma/strict-design-rules";
-import { removePackshotBackgroundServer } from "../../ai/remove-bg";
-import { compositeProductScene } from "../../ai/product-composite";
+import {
+  createPackshotAlphaMask,
+  createPackshotAlphaMaskFromBytes,
+} from "../../ai/remove-bg";
 import {
   generateBackgroundWithNanoBananaDetailed,
   type NanoBananaStageProvider,
@@ -44,7 +46,7 @@ import {
  * - Batch (legacy): { limit?: 1..5 } -> generates full campaign in one call.
  * - Plan: { planOnly: true, limit?: 1..5 } -> selects eligible products/slots,
  *   creates a campaign in "planned" state, returns the execution plan.
- * - Single slot: { campaignId?, productId, variantIndex, conditioningImage? }
+ * - Single slot: { campaignId?, productId, variantIndex }
  *   -> generates one variant for one product, appends creatives to the campaign
  *   (creating it if needed), and persists immediately.
  *
@@ -59,8 +61,12 @@ interface Env {
   };
   REMOVE_BG_API_KEY?: string;
   GEMINI_API_KEY?: string;
-  HF_TOKEN?: string;
-  HF_COMPOSITE_MODEL?: string;
+  PRODUCT_ASSETS?: {
+    get: (key: string) => Promise<{
+      arrayBuffer: () => Promise<ArrayBuffer>;
+      httpMetadata?: { contentType?: string };
+    } | null>;
+  };
 }
 
 interface EligibleProductRow {
@@ -74,6 +80,7 @@ interface EligibleProductRow {
   description: string | null;
   price: number | null;
   image_url: string;
+  storage_key?: string | null;
   image_source: string | null;
   brand_arabic: string;
   brand_slug: string;
@@ -144,7 +151,6 @@ const singleSchema = z
     campaignId: z.string().min(1).optional(),
     productId: z.string().min(1),
     variantIndex: z.number().int().min(1).max(2),
-    conditioningImage: z.string().min(1).optional(),
   })
   .strict();
 
@@ -152,7 +158,7 @@ type RequestMode =
   | { mode: "basic"; count: number; productIds?: string[] }
   | { mode: "batch"; limit: number }
   | { mode: "plan"; limit: number }
-  | { mode: "single"; campaignId?: string; productId: string; variantIndex: 1 | 2; conditioningImage?: string };
+  | { mode: "single"; campaignId?: string; productId: string; variantIndex: 1 | 2 };
 
 function parseRequest(payload: unknown): RequestMode | null {
   const basic = basicSchema.safeParse(payload);
@@ -174,7 +180,6 @@ function parseRequest(payload: unknown): RequestMode | null {
       campaignId: single.data.campaignId,
       productId: single.data.productId,
       variantIndex: single.data.variantIndex as 1 | 2,
-      conditioningImage: single.data.conditioningImage,
     };
   }
 
@@ -365,7 +370,7 @@ async function loadResearch(env: Env, productId: string) {
 
 const ELIGIBLE_PRODUCT_COLUMNS = `p.id, p.name_arabic, p.name_english, p.category,
        p.verification_status, p.warehouse_stock_status, p.last_advertised_at,
-       p.description, p.price, pa.image_url, pa.source_url AS image_source,
+      p.description, p.price, pa.image_url, pa.storage_key, pa.source_url AS image_source,
        b.name_arabic AS brand_arabic, b.slug AS brand_slug`;
 
 const VERIFIED_ASSET_JOIN = `JOIN brands b ON b.id = p.brand_id
@@ -490,7 +495,6 @@ async function generateSlotCreative(
     now: number;
     occasion: OccasionGreetingInput | null;
     brandLogoUrl: string | null;
-    conditioningImage?: string | null;
     tenantIndustry?: string | null;
     tenantBrand?: {
       brandName?: string | null;
@@ -510,7 +514,6 @@ async function generateSlotCreative(
     now,
     occasion,
     brandLogoUrl,
-    conditioningImage,
     tenantIndustry,
     tenantBrand,
     salesLine,
@@ -524,14 +527,32 @@ async function generateSlotCreative(
     loadResearch(env, product.id),
   ]);
 
-  let cutoutImage: string | null = null;
+  let packshotIntegrity: Awaited<ReturnType<typeof createPackshotAlphaMask>> = null;
   try {
-    cutoutImage = await removePackshotBackgroundServer(env, product.image_url);
+    const storedAsset = product.storage_key && env.PRODUCT_ASSETS
+      ? await env.PRODUCT_ASSETS.get(product.storage_key)
+      : null;
+    if (storedAsset) {
+      const sourceBytes = new Uint8Array(await storedAsset.arrayBuffer());
+      const extension = product.storage_key?.split(".").pop()?.toLowerCase();
+      const sourceMime = storedAsset.httpMetadata?.contentType ??
+        ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", avif: "image/avif" } as Record<string, string>)[extension ?? ""];
+      if (sourceMime) {
+        packshotIntegrity = await createPackshotAlphaMaskFromBytes(env, sourceBytes, sourceMime);
+      }
+    } else {
+      packshotIntegrity = await createPackshotAlphaMask(env, product.image_url);
+    }
   } catch (error) {
-    console.error("Server-side packshot cutout failed, using original image.", error);
+    console.error("Packshot alpha-mask preparation failed; original source remains unchanged.", error);
   }
-  const cutoutApplied = Boolean(cutoutImage);
-  const productImageUrl = cutoutImage ?? product.image_url;
+  const productAlphaMaskUrl = packshotIntegrity?.maskDataUri ?? null;
+  const productSourceSha256 = packshotIntegrity?.sourceSha256 ?? null;
+  const cutoutApplied = Boolean(productAlphaMaskUrl);
+  const productIntegrityReady = Boolean(
+    productAlphaMaskUrl && /^[a-f0-9]{64}$/i.test(productSourceSha256 ?? ""),
+  );
+  const productImageUrl = product.image_url;
   const productLabel = pickMarketingText([product.name_arabic], "منتج موثّق");
   const productBrandLabel = pickMarketingText(
     [product.brand_arabic],
@@ -569,42 +590,27 @@ async function generateSlotCreative(
   const designSlot: 1 | 2 = variantIndex;
   const designRecipe = creativeSlotRecipe(designSlot);
 
-  // Conditioning image (client-built 768x1344 canvas with BRIA cutout placed
-  // at hero position) is the preferred reference for img2img so the model paints
-  // the environment around the real bottle; fall back to the authentic photo.
-  const compositeReference = conditioningImage?.trim() || product.image_url;
-
-  const composite = await compositeProductScene(env, compositeReference, sceneContext, {
-    styleId: targetStyle,
-    slot: designSlot,
-    textDirection: "rtl",
-  });
-
   let stageProvider: NanoBananaStageProvider = "studio-fallback";
   let stageModel: string | undefined;
   let backgroundImage: string | null = null;
-  let scene: SceneOutcome | null = null;
-
-  if (!composite.image) {
-    scene = await generateArtDirectedScene(env, targetStyle, sceneContext, {
-      seed: seedBase + (variantIndex - 1),
-      slot: designSlot,
-      textDirection: "rtl",
-    });
-    if (!scene?.image && env.GEMINI_API_KEY?.trim()) {
-      try {
-        const staged = await generateBackgroundWithNanoBananaDetailed(
-          env,
-          ART_DIRECTION_STYLES[targetStyle].template,
-          sceneContext,
-          { slot: designSlot, textDirection: "rtl" },
-        );
-        backgroundImage = staged.image;
-        stageProvider = staged.provider;
-        stageModel = staged.model;
-      } catch (error) {
-        console.error("Nano Banana background staging failed, falling back to the deterministic studio.", error);
-      }
+  const scene: SceneOutcome = await generateArtDirectedScene(env, targetStyle, sceneContext, {
+    seed: seedBase + (variantIndex - 1),
+    slot: designSlot,
+    textDirection: "rtl",
+  });
+  if (!scene.image && env.GEMINI_API_KEY?.trim()) {
+    try {
+      const staged = await generateBackgroundWithNanoBananaDetailed(
+        env,
+        ART_DIRECTION_STYLES[targetStyle].template,
+        sceneContext,
+        { slot: designSlot, textDirection: "rtl" },
+      );
+      backgroundImage = staged.image;
+      stageProvider = staged.provider;
+      stageModel = staged.model;
+    } catch (error) {
+      console.error("Nano Banana background staging failed, falling back to the deterministic studio.", error);
     }
   }
 
@@ -616,6 +622,8 @@ async function generateSlotCreative(
     verifiedBenefits: research.verifiedBenefits,
     verifiedUsage: research.verifiedUsage,
     productImageUrl,
+    productAlphaMaskUrl,
+    productSourceSha256,
     warehouseStockStatus: (product.warehouse_stock_status ?? "unknown") as
       | "in_stock"
       | "out_of_stock"
@@ -630,8 +638,7 @@ async function generateSlotCreative(
   const stagedImageUrls: { 1?: string | null; 2?: string | null } = {};
   const stagedContains: { 1?: boolean; 2?: boolean } = {};
   sceneImageUrls[variantIndex] = backgroundImage ?? scene?.image ?? null;
-  stagedImageUrls[variantIndex] = composite.image;
-  stagedContains[variantIndex] = Boolean(composite.image);
+  stagedContains[variantIndex] = false;
 
   const variants = ProductionEngine.executeVariants({
     product: details,
@@ -660,24 +667,23 @@ async function generateSlotCreative(
 
   const variant = variants.find((v) => v.variantNumber === variantIndex) ?? variants[0];
   const creativeId = crypto.randomUUID();
-  const qualityStatus = variant.success ? "passed" : "blocked";
+  const integrityBlockers = productIntegrityReady
+    ? []
+    : ["لم يكتمل قناع Alpha أو التحقق من SHA-256 للمصدر؛ لا يمكن اعتماد سلامة بكسلات المنتج."];
+  const creativeBlockers = [...variant.blockers, ...integrityBlockers];
+  const creativeSuccess = variant.success && productIntegrityReady;
+  const qualityStatus = creativeSuccess ? "passed" : "blocked";
   const styleMeta = ART_DIRECTION_STYLES[targetStyle];
-  const aiComposite = Boolean(composite.image);
-  const aiEngine = aiComposite
-    ? composite.provider
-    : stageProvider === "nano-banana"
-      ? "nano-banana"
-      : (scene?.provider ?? "deterministic-studio");
-  const aiEngineModel = aiComposite
-    ? composite.model
-    : stageProvider === "nano-banana"
-      ? stageModel
-      : scene?.model;
-  const backgroundProvider = aiComposite
-    ? "reference-conditioned-composite"
-    : stageProvider === "nano-banana"
-      ? "nano-banana"
-      : (scene?.provider ?? "deterministic-studio");
+  const aiComposite = false;
+  const aiEngine = stageProvider === "nano-banana"
+    ? "nano-banana"
+    : scene.provider;
+  const aiEngineModel = stageProvider === "nano-banana"
+    ? stageModel
+    : scene.model;
+  const backgroundProvider = stageProvider === "nano-banana"
+    ? "nano-banana"
+    : scene.provider;
 
   const artDirection = {
     styleId: targetStyle,
@@ -690,27 +696,34 @@ async function generateSlotCreative(
     engine: aiEngine,
     ...(aiEngineModel ? { model: aiEngineModel } : {}),
     cutoutApplied,
-    stagedProduct: aiComposite,
-    backgroundOnly: !aiComposite,
+    productIntegrity: {
+      sourceSha256: productSourceSha256,
+      alphaMaskAttached: Boolean(productAlphaMaskUrl),
+      visibleLayer: "original-source",
+      verified: productIntegrityReady,
+    },
+    stagedProduct: false,
+    backgroundOnly: true,
     aiComposite,
     containsProduct: aiComposite,
-    usedReference: aiComposite && composite.usedReference,
-    compositeProvider: aiComposite ? composite.provider : null,
-    compositeModel: aiComposite ? (composite.model ?? null) : null,
+    usedReference: false,
+    compositeProvider: null,
+    compositeModel: null,
     backgroundProvider,
-    compositeFallbackReason: !aiComposite ? composite.fallbackReason ?? null : null,
-    compositeAttempts: composite.attempts ?? [],
-    conditioningCanvas: Boolean(conditioningImage?.trim()),
+    compositeFallbackReason: null,
+    compositeAttempts: [],
+    conditioningCanvas: false,
   };
 
   const qualityNotes = JSON.stringify({
     score: variant.qualityReport.overallScore,
-    blockers: variant.blockers,
-    errors: variant.qualityReport.errors,
+    blockers: creativeBlockers,
+    errors: [...variant.qualityReport.errors, ...integrityBlockers],
     warnings: variant.qualityReport.warnings,
     promotion: variant.metadata.promotion,
     occasion: variant.metadata.occasion,
     artDirection,
+    productIntegrity: artDirection.productIntegrity,
   });
 
   const creative = {
@@ -731,8 +744,8 @@ async function generateSlotCreative(
     quality_notes: qualityNotes,
     image_url: variant.svgDataUri,
     svg: variant.svgOverlay,
-    success: variant.success,
-    blockers: variant.blockers,
+    success: creativeSuccess,
+    blockers: creativeBlockers,
     metadata: variant.metadata,
     stageProvider,
     stageModel,
@@ -749,14 +762,19 @@ async function generateSlotCreative(
     cutout_applied: cutoutApplied,
     ai_composite: aiComposite,
     contains_product: aiComposite,
-    used_reference: aiComposite && composite.usedReference,
-    composite_provider: aiComposite ? composite.provider : null,
-    composite_model: aiComposite ? (composite.model ?? null) : null,
-    composite_fallback_reason: !aiComposite ? composite.fallbackReason ?? null : null,
-    composite_attempts: composite.attempts ?? [],
-    composite_diagnostics: !aiComposite ? composite.diagnostics ?? [] : [],
+    used_reference: false,
+    composite_provider: null,
+    composite_model: null,
+    composite_fallback_reason: null,
+    composite_attempts: [],
+    composite_diagnostics: [],
     artDirection,
-    qualityReport: variant.qualityReport,
+    productIntegrity: artDirection.productIntegrity,
+    qualityReport: {
+      ...variant.qualityReport,
+      passed: variant.qualityReport.passed && productIntegrityReady,
+      errors: [...variant.qualityReport.errors, ...integrityBlockers],
+    },
     _insert: {
       creativeId,
       variantNumber: variant.variantNumber,
@@ -1001,7 +1019,6 @@ async function handleSingle(
     now,
     occasion,
     brandLogoUrl,
-    conditioningImage: req.conditioningImage ?? null,
     tenantIndustry,
     tenantBrand,
     salesLine: product.description,
@@ -1110,7 +1127,6 @@ async function runGenerationBatch(
         now,
         occasion,
         brandLogoUrl,
-        conditioningImage: null,
         tenantIndustry,
         tenantBrand,
         salesLine: product.description,

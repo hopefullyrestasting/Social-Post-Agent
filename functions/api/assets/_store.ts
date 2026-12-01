@@ -24,9 +24,7 @@
 import {
   base64FromBytes,
   extensionForMime,
-  parseImageDataUrl,
 } from "./_image";
-import { removePackshotBackgroundFromBytes } from "../ai/remove-bg";
 
 export interface AiBinding {
   run: (model: string, input: Record<string, unknown>) => Promise<unknown>;
@@ -166,7 +164,7 @@ export interface StoreAssetInput {
 }
 
 /**
- * Cuts out (optional), stores, and verifies one packshot for one product.
+ * Stores the original product bytes unchanged and verifies the asset record.
  * Every D1 write is additive; nothing is deleted or truncated.
  */
 export async function storeProductAsset(
@@ -178,28 +176,11 @@ export async function storeProductAsset(
   const benefitClaims = input.benefitClaims ?? [];
   const usageClaims = input.usageClaims ?? [];
 
-  let outputBytes: Uint8Array = sourceBytes;
-  let outputMime = sourceMime;
-  let cutoutApplied = false;
-  let cutoutNote: string | null = null;
-
-  if (input.autoCutout) {
-    const cutout = await removePackshotBackgroundFromBytes(
-      { AI: env.AI, REMOVE_BG_API_KEY: env.REMOVE_BG_API_KEY },
-      sourceBytes,
-    );
-    if (cutout) {
-      const parsed = parseImageDataUrl(cutout);
-      if (parsed.ok) {
-        outputBytes = parsed.image.bytes;
-        outputMime = "image/png";
-        cutoutApplied = true;
-      }
-    }
-    if (!cutoutApplied) {
-      cutoutNote = "تعذر قص الخلفية تلقائياً؛ تم حفظ الصورة الأصلية كما هي.";
-    }
-  }
+  const outputBytes = sourceBytes;
+  const outputMime = sourceMime;
+  const cutoutApplied = false;
+  const cutoutNote =
+    "تم حفظ بكسلات الصورة الأصلية دون تعديل؛ سيُنشأ قناع Alpha منفصل عند تصميم الإعلان.";
 
   const assetId = crypto.randomUUID();
   const bucket = env.PRODUCT_ASSETS;
@@ -220,17 +201,7 @@ export async function storeProductAsset(
     publicUrl = imageUrl;
     storage = "r2";
   } else {
-    let embedded = `data:${outputMime};base64,${base64FromBytes(outputBytes)}`;
-    if (embedded.length > MAX_EMBEDDED_CHARS && cutoutApplied) {
-      // A transparent PNG can outgrow the embed budget: keep the original
-      // photo rather than losing the upload.
-      outputBytes = sourceBytes;
-      outputMime = sourceMime;
-      cutoutApplied = false;
-      cutoutNote =
-        "القص التلقائي كبّر الصورة عن الحد المسموح؛ تم حفظ الصورة الأصلية. اربط حاوية R2 لحفظ قصّات كبيرة.";
-      embedded = `data:${outputMime};base64,${base64FromBytes(outputBytes)}`;
-    }
+    const embedded = `data:${outputMime};base64,${base64FromBytes(outputBytes)}`;
     if (embedded.length > MAX_EMBEDDED_CHARS) {
       return {
         ok: false,

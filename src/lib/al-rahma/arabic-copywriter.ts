@@ -48,6 +48,10 @@ export interface ProductDetails {
   verifiedUsage?: string[];
   /** Authentic packshot URL. Required by the composer. */
   productImageUrl?: string | null;
+  /** Segmentation output used only as an alpha mask; never as visible RGB. */
+  productAlphaMaskUrl?: string | null;
+  /** SHA-256 of the exact source image bytes. */
+  productSourceSha256?: string | null;
   warehouseStockStatus?: WarehouseStockStatus;
   /** Optional operator-owned, claim-free sales phrase. */
   salesLine?: string | null;

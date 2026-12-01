@@ -10,7 +10,7 @@
     "start": "next start",
     "lint": "eslint src functions",
     "typecheck": "tsc --noEmit",
-    "test": "tsx scripts/test-al-rahma-pipeline.ts && tsx scripts/test-db-api.ts && tsx scripts/test-basic-studio.ts && tsx scripts/test-phase16.ts && tsx scripts/test-multi-tenant-phase4.ts && tsx scripts/test-vision-layout.ts && tsx scripts/test-provision-copy.ts && tsx scripts/test-design-rules-compliance.ts && tsx scripts/test-admin-scale.ts && tsx scripts/test-tenant-provisioning-locale.ts"
+    "test": "tsx scripts/test-al-rahma-pipeline.ts && tsx scripts/test-pixel-integrity.ts && tsx scripts/test-db-api.ts && tsx scripts/test-basic-studio.ts && tsx scripts/test-phase16.ts && tsx scripts/test-multi-tenant-phase4.ts && tsx scripts/test-vision-layout.ts && tsx scripts/test-provision-copy.ts && tsx scripts/test-design-rules-compliance.ts && tsx scripts/test-admin-scale.ts && tsx scripts/test-tenant-provisioning-locale.ts"
   },
   "dependencies": {
     "jszip": "^3.10.2",
@@ -22,12 +22,15 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261114.1",
+    "@resvg/resvg-js": "^2.6.2",
     "@tailwindcss/postcss": "^4.0.0",
     "@types/node": "^22.0.0",
+    "@types/pngjs": "^6.0.5",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "eslint": "^9.39.5",
     "eslint-config-next": "16.4.6",
+    "pngjs": "^7.0.0",
     "tailwindcss": "^4.0.0",
     "tsx": "^4.21.0",
     "typescript": "^5.6.0"

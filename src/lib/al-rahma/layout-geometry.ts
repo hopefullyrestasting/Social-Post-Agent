@@ -10,16 +10,59 @@ export interface FittedText { lines: string[]; fontSize: number; lineHeight: num
 const overlap = (a: Rect, b: Rect) =>
   a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
 
-export function createAdZones(width: number, height: number, options: { offer?: boolean; price?: boolean } = {}): AdZones {
+export function createAdZones(
+  width: number,
+  height: number,
+  options: { offer?: boolean; price?: boolean } = {},
+  direction: TextDirection = "rtl",
+): AdZones {
   const gutter = Math.round(width * 0.06);
-  const logoZone = { x: width - gutter - 170, y: gutter, width: 170, height: 170 };
-  const headlineZone = { x: gutter, y: gutter + 20, width: width - gutter * 2 - 190, height: Math.round(height * 0.18) };
-  const brandContactZone = { x: 0, y: Math.round(height * 0.86), width, height: height - Math.round(height * 0.86) };
-  const priceZone = options.price ? { x: gutter, y: brandContactZone.y - 150, width: 300, height: 110 } : null;
-  const offerZone = options.offer ? { x: width - gutter - 300, y: brandContactZone.y - 150, width: 300, height: 110 } : null;
+  const logoWidth = 180;
+  const logoZone = {
+    x: direction === "rtl" ? width - gutter - logoWidth : gutter,
+    y: gutter,
+    width: logoWidth,
+    height: 180,
+  };
+  const headlineZone = {
+    x: gutter,
+    y: Math.round(height * 0.64),
+    width: width - gutter * 2,
+    height: Math.round(height * 0.16),
+  };
+  const brandContactZone = {
+    x: 0,
+    y: Math.round(height * 0.87),
+    width,
+    height: height - Math.round(height * 0.87),
+  };
+  const commercialY = Math.round(height * 0.8);
+  const commercialHeight = Math.round(height * 0.07);
+  const commercialWidth = Math.floor((width - gutter * 2 - 24) / 2);
+  const priceZone = options.price
+    ? {
+        x: direction === "rtl" ? Math.round(width / 2) + 12 : gutter,
+        y: commercialY,
+        width: commercialWidth,
+        height: commercialHeight,
+      }
+    : null;
+  const offerZone = options.offer
+    ? {
+        x: direction === "rtl" ? gutter : Math.round(width / 2) + 12,
+        y: commercialY,
+        width: commercialWidth,
+        height: commercialHeight,
+      }
+    : null;
   return {
     logoZone, headlineZone,
-    productZone: { x: gutter, y: headlineZone.y + headlineZone.height + 30, width: width - gutter * 2, height: (priceZone || offerZone ? brandContactZone.y - 190 : brandContactZone.y - 30) - (headlineZone.y + headlineZone.height + 30) },
+    productZone: {
+      x: gutter,
+      y: Math.round(height * 0.13),
+      width: width - gutter * 2,
+      height: Math.round(height * 0.45),
+    },
     offerZone, priceZone, brandContactZone,
   };
 }

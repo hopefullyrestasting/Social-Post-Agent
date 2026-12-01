@@ -5,12 +5,8 @@
  * generation ("Nano Banana").
  *
  * IMPORTANT: this endpoint is text-to-image only and produces a clean background
- * plate; it never receives the product photo. Reference-conditioned product
- * compositing (the authentic cutout as an img2img conditioning input) lives in
- * `/api/ai/product-composite` under the updated AGENTS.md rule #4. This
- * background-only path remains the fallback when no compositing provider is
- * available, and the authentic packshot is then composited by the SVG overlay
- * (`packshot-hero`).
+ * plate; it never receives the product photo. The authentic packshot is rendered
+ * separately by the SVG overlay (`packshot-hero`).
  */
 
 import {
@@ -52,7 +48,7 @@ const MODEL_FALLBACK = "gemini-2.0-flash-exp-image-generation";
  * product so the real packshot can be placed on top without duplication.
  */
 const BACKGROUND_ONLY_SUFFIX =
-  "Pure empty background plate for a commercial beauty advertisement: no product, no bottle, no jar, no tube, no box, no sachet, no packaging, no label, no cap, no text, no letters, no logo, no watermark anywhere in the frame. No podium, no plinth, no pedestal, no stage, no platform, no table, no shelf. Keep the central area open, softly lit and uncluttered so a real product packshot can be composited on top later, with generous clean negative space at the top for Arabic editorial typography. Vertical 9:16, photorealistic 8k commercial studio photography.";
+  "Pure empty background plate for a commercial advertisement: no product, no bottle, no jar, no tube, no box, no sachet, no packaging, no label, no text, no logo, and no watermark anywhere in the frame. Keep the top 12% clear for the locale-positioned logo, reserve the central 13%-58% as the product-free hero stage, and keep the lower copy and contact zones calm for software-rendered text below the product. Use category-appropriate materials and lighting, no fake podium, vertical 9:16.";
 
 type StageMood = "haircare-botanical" | "luxury-perfume" | "skincare-spa" | "default" | "neutral-industrial";
 
@@ -290,7 +286,7 @@ export const onRequestPost: PagesFunction<NanoBananaEnv> = async ({ request, env
       {
         success: false,
         error:
-          "Background-only endpoint: do not send a product image. Use /api/ai/product-composite for reference-conditioned compositing; this endpoint only paints a clean plate.",
+          "Background-only endpoint: do not send a product image. This endpoint only paints a clean plate.",
       },
       { status: 400 },
     );

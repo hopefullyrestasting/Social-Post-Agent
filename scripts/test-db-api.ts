@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { onRequest as adminMiddleware } from "../functions/api/_middleware";
@@ -752,11 +753,10 @@ async function testCampaignEndpoints() {
 }
 
 /**
- * Authorized reference-conditioned compositing wiring: when Workers AI returns
- * a reference edit, the campaign records it as containing the real product and
- * the SVG overlay must not paste a second flat packshot.
+ * Product integrity wiring: scene generation receives only a text prompt, and
+ * the authentic product remains a separate SVG packshot layer.
  */
-async function testCompositeCampaignWiring() {
+async function testBackgroundOnlyCampaignWiring() {
   const db = new CampaignDatabase();
   db.eligibleProducts = [
     {
@@ -767,27 +767,36 @@ async function testCompositeCampaignWiring() {
       verification_status: "verified",
       warehouse_stock_status: "in_stock",
       last_advertised_at: null,
-      image_url: `data:image/png;base64,${TINY_PNG_BASE64}`,
+      image_url: "https://example.test/api/assets/file?key=products/p-composite/12345678.png",
+      storage_key: "products/p-composite/12345678.png",
       image_source: "https://example.test/source-composite",
       brand_arabic: "فاتيكا",
       brand_slug: "vatika",
     },
   ];
 
-  const models: string[] = [];
+  const generatedSceneInputs: Record<string, unknown>[] = [];
+  const segmentationInputs: Record<string, unknown>[] = [];
+  let r2Reads = 0;
   const aiEnv = {
+    PRODUCT_ASSETS: {
+      get: async () => {
+        r2Reads += 1;
+        const bytes = Buffer.from(TINY_PNG_BASE64, "base64");
+        return {
+          arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+          httpMetadata: { contentType: "image/png" },
+        };
+      },
+    },
     AI: {
       run: async (model: string, input: Record<string, unknown>) => {
-        models.push(model);
-        if (model === "@cf/black-forest-labs/flux-2-klein-4b") {
-          const multipart = input.multipart as
-            | { body?: ReadableStream }
-            | undefined;
-          assert.ok(
-            multipart?.body,
-            "Composite editing must send the authentic packshot as multipart input_image_0.",
-          );
+        if (model.startsWith("@cf/bria/rmbg-")) {
+          segmentationInputs.push(input);
+          return { image: TINY_PNG_BASE64 };
         }
+        assert.equal(model, "@cf/black-forest-labs/flux-1-schnell");
+        generatedSceneInputs.push(input);
         return { image: TINY_PNG_BASE64 };
       },
     },
@@ -818,34 +827,60 @@ async function testCompositeCampaignWiring() {
       backgroundOnly?: boolean;
       stagedProduct?: boolean;
     };
+    productIntegrity?: {
+      sourceSha256?: string | null;
+      alphaMaskAttached?: boolean;
+      visibleLayer?: string;
+      verified?: boolean;
+    };
   }[];
   assert.equal(creatives.length, 2);
 
   for (const creative of creatives) {
-    assert.equal(creative.ai_composite, true, "Provider image must be recorded as an AI composite.");
-    assert.equal(creative.contains_product, true);
-    assert.equal(creative.used_reference, true);
-    assert.equal(creative.composite_provider, "workers-ai-img2img");
-    assert.equal(creative.artDirection?.aiComposite, true);
-    assert.equal(creative.artDirection?.containsProduct, true);
-    assert.equal(creative.artDirection?.usedReference, true);
-    assert.equal(creative.artDirection?.compositeProvider, "workers-ai-img2img");
-    assert.equal(creative.artDirection?.backgroundOnly, false);
-    assert.equal(creative.artDirection?.stagedProduct, true);
-    assert.ok(String(creative.svg).includes('data-ai-composite="true"'));
+    assert.equal(creative.ai_composite, false);
+    assert.equal(creative.contains_product, false);
+    assert.equal(creative.used_reference, false);
+    assert.equal(creative.composite_provider, null);
+    assert.equal(creative.artDirection?.aiComposite, false);
+    assert.equal(creative.artDirection?.containsProduct, false);
+    assert.equal(creative.artDirection?.usedReference, false);
+    assert.equal(creative.artDirection?.compositeProvider, null);
+    assert.equal(creative.artDirection?.backgroundOnly, true);
+    assert.equal(creative.artDirection?.stagedProduct, false);
+    assert.equal(creative.productIntegrity?.sourceSha256, createHash("sha256").update(Buffer.from(TINY_PNG_BASE64, "base64")).digest("hex"));
+    assert.equal(creative.productIntegrity?.alphaMaskAttached, true);
+    assert.equal(creative.productIntegrity?.visibleLayer, "original-source");
+    assert.equal(creative.productIntegrity?.verified, true);
     assert.equal(
       String(creative.svg).includes('id="packshot-hero"'),
-      false,
-      "A composite must not be duplicated by a flat SVG packshot.",
+      true,
+      "The authentic product must remain a separate SVG packshot layer.",
     );
+    assert.ok(
+      String(creative.svg).includes('href="https://example.test/api/assets/file?key=products/p-composite/12345678.png"'),
+      "The packshot layer must keep the original R2 URL as its RGB source.",
+    );
+    assert.match(String(creative.svg), /<mask id="product-alpha-mask"[^>]*mask-type="alpha"/);
+    assert.match(String(creative.svg), /data-immutable-source="true" data-source-sha256="[a-f0-9]{64}"/);
+    assert.equal(String(creative.svg).includes('id="packshot-reflection"'), false);
     assert.ok(
       String(creative.svg).includes("url(#headline-gold-gradient)") ||
         String(creative.svg).includes("url(#metallic-gold-gradient)"),
-      "Metallic gold typography must render over the composite.",
+      "Metallic gold typography must render in the below-product copy zone.",
     );
   }
 
-  assert.ok(models.includes("@cf/black-forest-labs/flux-2-klein-4b"));
+  assert.equal(generatedSceneInputs.length, 2);
+  assert.equal(segmentationInputs.length, 2);
+  assert.equal(r2Reads, 2, "Campaign generation must read and hash the exact original object from R2.");
+  for (const input of segmentationInputs) {
+    assert.deepEqual(input.image, Array.from(Buffer.from(TINY_PNG_BASE64, "base64")));
+  }
+  for (const input of generatedSceneInputs) {
+    assert.deepEqual(Object.keys(input).sort(), ["num_steps", "prompt", "seed"]);
+    assert.match(String(input.prompt), /Mandatory background-plate constraints/i);
+    assert.equal(String(input.prompt).includes(TINY_PNG_BASE64), false);
+  }
 }
 
 const TINY_PNG_BASE64 =
@@ -1360,7 +1395,8 @@ async function testCommitMatchEndpoint() {
   );
   assert.ok(commitAssetInsert);
   assert.ok(
-    String(commitAssetInsert?.values[2]).startsWith("data:image/png;base64,"),
+    String(commitAssetInsert?.values[2]) === tinyPngDataUrl(),
+    "Segmentation requests must never replace or rewrite the uploaded source bytes.",
   );
   assert.ok(
     commitDb.calls.some((call) =>
@@ -1396,7 +1432,7 @@ async function testCommitMatchEndpoint() {
     ),
   );
 
-  // BRIA cutout applied.
+  // Segmentation output must never replace the immutable uploaded RGB source.
   const cutoutDb = new MockDatabase();
   const cutoutRes = await commit(
     cutoutDb,
@@ -1413,7 +1449,8 @@ async function testCommitMatchEndpoint() {
   );
   const cutoutBody = await json(cutoutRes);
   assert.equal(cutoutRes.status, 200, JSON.stringify(cutoutBody));
-  assert.equal((cutoutBody.cutout as { applied: boolean }).applied, true);
+  assert.equal((cutoutBody.cutout as { applied: boolean }).applied, false);
+  assert.match((cutoutBody.cutout as { note: string }).note, /بكسلات الصورة الأصلية دون تعديل/);
   assert.equal(
     (cutoutBody.asset as { content_type: string }).content_type,
     "image/png",
@@ -1949,7 +1986,7 @@ async function run() {
 
   // --- Campaigns -------------------------------------------------------------
   await testCampaignEndpoints();
-  await testCompositeCampaignWiring();
+  await testBackgroundOnlyCampaignWiring();
 
   // --- Product asset uploader -------------------------------------------------
   await testFilenameMatching();

@@ -27,7 +27,7 @@ not redesign or replace it.
 | `src/lib/al-rahma/background-provider.ts` | Background seam: deterministic studio + optional env adapters |
 | `src/components/al-rahma/` | Dashboard verify modal and 2-variant ad preview |
 | `functions/api/db/` | Pages Functions: `stats`, `brands`, `products`, `research`, `research/ingest` |
-| `functions/api/ai/product-composite.ts` | Reference-conditioned product compositing (Gemini image edit → Workers AI FLUX.2 klein reference editing → SDXL img2img → Hugging Face) |
+| `functions/api/ai/product-composite.ts` | Disabled legacy reference-edit endpoint; product images are never sent to generative image models |
 | `migrations/` | `0000_baseline.sql` (captured schema), `0001_product_research.sql` |
 | `scripts/` | Test entrypoints run by `npm test` |
 | `.opencode/skills/` | Project skills for D1/Pages, research, and ad composition |
@@ -44,17 +44,20 @@ not redesign or replace it.
 3. **Never hardcode brand names, phone numbers, or WhatsApp links outside
    `src/lib/al-rahma/brand-core.ts`.** Import `AL_RAHMA_BRAND_CONFIG`. The test
    suite enforces this with a filesystem scan.
-4. **Authentic packshot conditioning — never redraw packaging.** The authentic
-   product cutout **may and should** be passed to an image-to-image model as a
-   reference/conditioning input for relighting, shadow/reflection generation,
-   outpainting, and scene compositing. Every generation prompt must instruct the
-   model to preserve the brand name, label typography, package colours and
-   geometry exactly, and must forbid invented/translated labels, extra products,
-   new text, prices, discounts, and watermarks. Background-only generation stays
-   allowed. A composite must record `containsProduct` / `aiComposite` /
-   `usedReference` provenance, keep the authentic source URL in D1, and fall back
-   to a background plate plus the authentic SVG packshot when the model is
-   unavailable. Never let a text-to-image model invent a package.
+4. **Immutable product asset — never send it to a generative image model.**
+  Product photos may enter a segmentation/background-removal stage, but must
+  never be passed to image-to-image, image-editing, or scene-generation models
+  as pixels, references, or conditioning input. Generate a product-free scene
+  from text/context only. Preserve uploaded source bytes unchanged as the visible
+  RGB layer; keep segmentation output as a separate alpha-only mask. Attach the
+  source SHA-256 to each creative and verify it again before PNG export. Do not
+  run cleanup, recoloring, reflection, or destructive blend operations on the
+  immutable layer; resizing must use an explicit, recorded transform. A missing
+  mask or hash blocks export. Generated backgrounds record `containsProduct: false`,
+  `aiComposite: false`, and `usedReference: false`; preserve the authentic
+  source URL in D1. The disabled `/api/ai/product-composite` endpoint must not
+  be re-enabled. If scene generation is unavailable, use a deterministic
+  background plus the separate packshot layer.
 5. **No unverified claims.** Benefits, usage, ingredients, and medical
    assertions may appear in output only when backed by a `verified` claim whose
    source is also `verified`.
@@ -67,24 +70,27 @@ not redesign or replace it.
 
 - Canvas: **1080 × 1920** vertical (`portrait`), defined in
   `AL_RAHMA_BRAND_CONFIG.visual.format`.
-- Scene: **photorealistic outdoor/editorial luxury** (9:16), reference-conditioned
-  via image-to-image. Place the authentic product naturally on real, tactile
-  surfaces with crisp natural golden-hour sunlight, realistic directional shadows
-  and colored glass/light caustics, and creamy cinematic shallow depth of field
-  (85mm f/1.8). Category environments: marine/fresh perfumes → sunlit coastal
+- Scene: **photorealistic outdoor/editorial luxury** (9:16), generated from text
+  and verified product context only. The scene must contain no product, logo, or
+  text. Compose the separate authentic packshot over real, tactile environments
+  with crisp natural golden-hour light and creamy cinematic depth of field.
+  Category environments: marine/fresh perfumes → sunlit coastal
   sandstone with Mediterranean sea spray bokeh; oud/warm/oriental → dark basalt
   with golden-amber haze/incense smoke; skincare/botanicals → sun-dappled wet
-  travertine with mint/leaves/dew and garden bokeh. Keep the upper 35% clean/open
-  for headline typography and the bottom 12% darker for contact text. No fake
-  podiums, no flat studio backdrop, no generated text/watermarks/extra bottles.
-- Product: reference-conditioned composite — the authentic cutout is the
-  image-to-image conditioning input. The model must preserve bottle shape, cap,
-  glass/packaging colors and the original label text/logos **100% authentic and
-  undistorted**; if no model is available, fall back to a deterministic
-  background plate with the authentic SVG packshot (no text-to-image redraw).
-- Typography/layout (agency-grade, no boxy containers): floating Al-Rahma
-  emerald-and-gold emblem top-right (subtle ambient shadow, no solid header bar);
-  upper-center dual-tone 3D headline — Line 1 silver-white `#FFFFFF→#E2E8F0`
+  travertine with mint/leaves/dew; coffee/food → warm natural materials and
+  appetizing category context. Keep the top 12% clear for the locale-positioned
+  logo and the lower copy/contact zones quiet. No fake podiums, no generated
+  text/watermarks/extra products.
+- Product: keep original RGB and the segmentation Alpha Mask as separate layers
+  with a SHA-256 check. Never include product pixels in scene-generation
+  requests; never redraw, recolor, trim, or regenerate packaging. If segmentation
+  or hash verification fails, the creative is not export-ready. If no scene
+  model is available, use a deterministic background plate and the same original
+  packshot layer.
+- Typography/layout (agency-grade, no boxy containers): floating brand logo in
+  the locale-leading top safe area (right for Arabic RTL, left for English LTR);
+  central authentic product hero; all ad copy in the dedicated zone below the
+  product; dual-tone 3D headline — Line 1 silver-white `#FFFFFF→#E2E8F0`
   (76px Cairo 900, depth shadow), Line 2 metallic gold `#FDE68A→#D97706→#92400E`
   (78px Cairo 900, bevel shadow), Line 3 crisp white `#F8FAFC` (42px Cairo 700,
   verified benefit, 4–6 words, no ellipsis); bottom atmospheric contact bar
@@ -133,3 +139,13 @@ npm run build
    behavior works.
 5. Commit message states what changed and why; push to
    `origin/fix/al-rahma-dashboard` only.
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->
