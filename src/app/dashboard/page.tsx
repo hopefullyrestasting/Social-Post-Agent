@@ -32,6 +32,7 @@ import {
   isSupportedLogoMime,
   logoAcceptAttribute,
   prepareLogoFile,
+  prepareProductPhoto,
   usableAssetUrl,
 } from "@/lib/al-rahma/logo-upload";
 
@@ -111,7 +112,6 @@ async function fetchCampaigns(signal?: AbortSignal): Promise<GalleryCampaign[]> 
 }
 
 export default function DashboardPage() {
-  void GeneratedCreativesGallery;
   const [language, setLanguage] = useState<LanguageCode>("en");
   const [enlargeImage, setEnlargeImage] = useState<string | null>(null);
   const [enlargeCaption, setEnlargeCaption] = useState("");
@@ -194,7 +194,8 @@ export default function DashboardPage() {
   const generated = products.filter((product) => Boolean(product.last_advertised_at));
   const needsBrandSetup = Boolean(tenant && tenant.brand_locked !== true);
   const workspaceReady = Boolean(tenant && tenant.brand_locked === true && activeKey);
-  const topCreatives = campaigns.flatMap((campaign) => campaign.creatives).slice(0, 8);
+  const allCreatives = campaigns.flatMap((campaign) => campaign.creatives);
+  const topCreatives = allCreatives.slice(0, 8);
   const selectedProduct = products.find((product) => product.id === selectedProductId) ?? null;
 
   async function applyAccessKey() {
@@ -218,7 +219,7 @@ export default function DashboardPage() {
   async function uploadImages(files: FileList | File[]) {
     const list = Array.from(files ?? []).filter((file) => file.type.startsWith("image/")); if (list.length === 0) return;
     installAccessKeyFetch(); setUploading(true); setError(""); let added = 0; let failed = 0; let lastSalesLine = "";
-    for (const file of list) { const form = new FormData(); form.append("imageFile", file); form.append("autoCreate", "true"); form.append("autoCutout", "true"); try { const response = await fetch("/api/assets/upload", { method: "POST", headers: accessKeyHeaders({ Accept: "application/json" }), body: form }); const body = await readJson<{ salesLine?: string | null }>(response); if (!response.ok || body.success === false) throw new Error(failureMessage(body as ApiFailure, response.status, text("uploadFailed"))); added += 1; if (typeof body.salesLine === "string") lastSalesLine = body.salesLine; } catch (caught) { failed += 1; setError(caught instanceof Error ? caught.message : text("uploadFailed")); } }
+    for (const original of list) { const file = await prepareProductPhoto(original).catch(() => original); const form = new FormData(); form.append("imageFile", file); form.append("autoCreate", "true"); form.append("autoCutout", "true"); try { const response = await fetch("/api/assets/upload", { method: "POST", headers: accessKeyHeaders({ Accept: "application/json" }), body: form }); const body = await readJson<{ salesLine?: string | null }>(response); if (!response.ok || body.success === false) { const failedBody = body as ApiFailure; throw new Error(failedBody.code === "image_too_large" || response.status === 413 ? text("imageTooLarge") : failedBody.code === "upload_failed" ? text("uploadFailedRetry") : failureMessage(failedBody, response.status, text("uploadFailed"))); } added += 1; if (typeof body.salesLine === "string") lastSalesLine = body.salesLine; } catch (caught) { failed += 1; setError(caught instanceof Error ? caught.message : text("uploadFailed")); } }
     setUploading(false); setNotice(`${text("uploadDone")} ${added}${lastSalesLine ? ` · ${text("salesLine")}: ${lastSalesLine}` : ""}${failed ? ` · ${text("uploadFailed")} ${failed}` : ""}`); setLoading(true); setLoadError(""); setRefreshKey((value) => value + 1);
   }
   async function saveProductField(product: Product, patch: ProductPatch) { installAccessKeyFetch(); setError(""); try { const response = await fetch(`/api/db/products?id=${encodeURIComponent(product.id)}`, { method: "PATCH", headers: accessKeyHeaders({ "Content-Type": "application/json", Accept: "application/json" }), body: JSON.stringify(patch) }); const body = await readJson(response); if (!response.ok || body.success === false) throw new Error(failureMessage(body as ApiFailure, response.status, text("saveFailed"))); setNotice(text("saved")); setProducts((previous) => previous.map((item) => (item.id === product.id ? { ...item, ...patch } : item))); } catch (caught) { setError(caught instanceof Error ? caught.message : text("saveFailed")); } }
@@ -229,7 +230,7 @@ export default function DashboardPage() {
       setProgress({ phase: "running", detail: isSingle ? text("generationSingleStatus") : `${text("generationBatchStatus")}…` });
       const response = await fetch("/api/db/campaigns/run", { method: "POST", headers: accessKeyHeaders({ "Content-Type": "application/json", Accept: "application/json" }), body: JSON.stringify(body), cache: "no-store" });
       const result = await readJson<CampaignResult>(response);
-      if (!response.ok || result.success === false) { const failed = result as ApiFailure; if (failed.code === "already_generated") { setLoading(true); setRefreshKey((value) => value + 1); } if (failed.code === "generation_rate_limited") { const seconds = Math.max(1, Number((failed as ApiFailure & { retry_after_seconds?: number }).retry_after_seconds) || 1); setRetryBody(body); setProgress({ phase: "busy", detail: `${failed.error || text("generationBusy")} · ${text("generationBusy")} ${seconds} ${text("generationSeconds")}`, retryAfterSeconds: seconds }); return; } throw new Error(failureMessage(failed, response.status, text("saveFailed"))); }
+      if (!response.ok || result.success === false) { const failed = result as ApiFailure; if (failed.code === "already_generated") { setLoading(true); setRefreshKey((value) => value + 1); } if (failed.code === "generation_rate_limited") { const seconds = Math.max(1, Number((failed as ApiFailure & { retry_after_seconds?: number }).retry_after_seconds) || 1); setRetryBody(body); setProgress({ phase: "busy", detail: `${failed.error || text("generationBusy")} · ${text("generationBusy")} ${seconds} ${text("generationSeconds")}`, retryAfterSeconds: seconds }); return; } throw new Error(failed.code === "already_generated" || language === "en" ? failureMessage(failed, response.status, text("saveFailed")) : text("generationFailedRetry")); }
       const creatives = Array.isArray(result.creatives) ? result.creatives : [];
       if (creatives.length > 0) { const stamp = currentTimestamp(); setCampaigns((previous) => [{ id: result.generation?.campaignId || `pending-${stamp}`, status: "completed", total_images: creatives.length, creatives: creatives.map((creative, index): GalleryCreative => ({ id: creative.id || `pending-${stamp}-${index}`, product_id: creative.product_id || selectedIds[index] || "", campaign_id: result.generation?.campaignId ?? null, variant_number: creative.variant_number ?? index + 1, image_url: creative.image_url ?? null, svg: creative.svg ?? null, product_name_arabic: creative.product_name_arabic ?? null })) }, ...previous]); await downloadCreativesZip(creatives, `${IDESIGN_STUDIO_CONFIG.exportSlug}-${stamp}.zip`); }
       setNotice(`${text("generationDone")} ${creatives.length}`); setProgress({ phase: "complete", detail: text("generationComplete") }); setRetryBody(null); setLoading(true); setRefreshKey((value) => value + 1);
@@ -303,7 +304,7 @@ export default function DashboardPage() {
       <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-5">
         {topCreatives.length > 0 ? (
           <section className="overflow-hidden rounded-2xl border-2 border-[#2563EB] bg-[#1D4ED8] shadow-sm" aria-labelledby="top-creatives-heading">
-            <div className="flex items-center justify-between gap-3 px-4 py-3 text-white"><div><h2 id="top-creatives-heading" className="text-lg font-black">{text("generatedCreativesTitle")}</h2><p className="text-xs text-blue-100">{topCreatives.length} {text("generatedCount")}</p></div><button type="button" onClick={() => document.getElementById("full-creatives-gallery")?.scrollIntoView({ behavior: "smooth", block: "start" })} className="rounded-lg bg-white px-3 py-2 text-xs font-black text-[#1D4ED8]">{text("viewAllCreatives")}</button></div>
+            <div className="flex items-center justify-between gap-3 px-4 py-3 text-white"><div><h2 id="top-creatives-heading" className="text-lg font-black">{text("generatedCreativesTitle")}</h2><p className="text-xs text-blue-100">{allCreatives.length} {text("generatedCount")}</p></div><button type="button" onClick={() => document.getElementById("full-creatives-gallery")?.scrollIntoView({ behavior: "smooth", block: "start" })} className="rounded-lg bg-white px-3 py-2 text-xs font-black text-[#1D4ED8]">{text("viewAllCreatives")}</button></div>
             <div className="flex gap-3 overflow-x-auto bg-blue-950/10 p-3" dir="ltr">
               {topCreatives.map((creative) => { const src = previewSrc(creative); return <article key={creative.id} className="w-[112px] shrink-0 overflow-hidden rounded-xl border border-white/40 bg-white p-1.5 sm:w-[132px]"><div className="aspect-[9/16] overflow-hidden rounded-lg bg-blue-50">{src ? <Image src={src} alt={creative.product_name_arabic || text("creativeProductFallback")} width={132} height={235} unoptimized className="h-full w-full object-contain cursor-zoom-in" onClick={() => src && openEnlargeModal(src, creative.product_name_arabic || text("creativeProductFallback"))} /> : <div className="flex h-full items-center justify-center text-xs text-slate-400">—</div>}</div><button type="button" disabled={!src} onClick={() => src && void downloadCreativePng({ id: creative.id, product_id: creative.product_id, product_name_arabic: creative.product_name_arabic ?? null, variant_number: creative.variant_number ?? null, image_url: creative.image_url ?? null, svg: creative.svg ?? null })} className="mt-1.5 w-full rounded-md bg-[#2563EB] px-1 py-1.5 text-[10px] font-bold text-white disabled:opacity-50">{text("downloadImage")}</button></article>; })}
             </div>
@@ -347,7 +348,13 @@ export default function DashboardPage() {
           </section>
         </section>
 
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-blue-100 py-6 text-xs text-slate-500"><p className="flex items-center gap-2"><IDMark small /> {IDESIGN_STUDIO_CONFIG.productName} {IDESIGN_STUDIO_CONFIG.tagline}</p><p className="flex flex-wrap gap-3"><a href={IDESIGN_STUDIO_CONFIG.websiteUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.websiteLabel}</a><a href={IDESIGN_STUDIO_CONFIG.emailUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.email}</a><a href={IDESIGN_STUDIO_CONFIG.whatsappUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.phoneLabel}</a></p></footer>
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-blue-100 py-6 text-xs text-slate-500"><p className="flex items-center gap-2"><IDMark small /> {IDESIGN_STUDIO_CONFIG.productName} {IDESIGN_STUDIO_CONFIG.tagline}</p><p className="flex flex-wrap gap-3"><a href={IDESIGN_STUDIO_CONFIG.websiteUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.websiteLabel}</a><a href={IDESIGN_STUDIO_CONFIG.emailUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.email}</a><a href={IDESIGN_STUDIO_CONFIG.whatsappUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.phoneLabel}</a></p><p className="w-full text-[10px] text-slate-400" dir="ltr">build {process.env.NEXT_PUBLIC_BUILD_COMMIT}</p></footer>
+
+        {allCreatives.length > 0 ? (
+          <section id="full-creatives-gallery" className="scroll-mt-4">
+            <GeneratedCreativesGallery campaigns={campaigns} products={products} language={language} loading={loading} error={loadError} />
+          </section>
+        ) : null}
 
         {/* Enlarge Preview Modal */}
         {enlargeImage && (

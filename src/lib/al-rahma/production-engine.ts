@@ -200,7 +200,8 @@ export class ProductionEngine {
     const height = request.height ?? brand.visual.format.height;
     const angle = resolveAngle(variantNumber, product);
     const designSlot: CreativeSlot = request.designSlot ?? (variantNumber === 2 ? 2 : 1);
-    const textDirection: TextDirection = request.textDirection ?? "rtl";
+    const textDirection: TextDirection =
+      request.textDirection ?? (typeof brand.rtl === "boolean" ? (brand.rtl ? "rtl" : "ltr") : "rtl");
     const designRecipe = creativeSlotRecipe(designSlot);
 
     const today =

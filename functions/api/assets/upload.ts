@@ -176,6 +176,7 @@ export const onRequestPost: PagesFunction<UploadEnv> = async ({
     );
   }
 
+  let createdProductId: string | null = null;
   try {
     const sourceBytes = new Uint8Array(await imageFile.arrayBuffer());
     let product = productId ? await loadProduct(env, productId, scope.tenantId) : null;
@@ -190,12 +191,14 @@ export const onRequestPost: PagesFunction<UploadEnv> = async ({
         tenantId: scope.tenantId,
         tenantBrandName: scope.tenant?.brand?.brandName?.trim() || null,
         tenantIndustry,
+        tenantLocale: scope.tenant?.brand?.locale ?? null,
         fileName: imageFile.name,
         bytes: sourceBytes,
         mime,
         salesLine,
         skipVision: assetRole === "logo",
       });
+      createdProductId = created.productId;
       product = await loadProduct(env, created.productId, scope.tenantId);
       autoCreated = true;
       resolvedSalesLine = created.salesLine;
@@ -233,7 +236,11 @@ export const onRequestPost: PagesFunction<UploadEnv> = async ({
     });
 
     if (!stored.ok) {
-      return noStore({ success: false, error: stored.error }, stored.status);
+      if (autoCreated) await discardAutoCreatedProduct(env, product.id, scope.tenantId);
+      return noStore(
+        { success: false, code: stored.code ?? "upload_failed", error: stored.error },
+        stored.status,
+      );
     }
 
     const asset = stored.asset;
@@ -280,18 +287,43 @@ export const onRequestPost: PagesFunction<UploadEnv> = async ({
     });
   } catch (error) {
     console.error("Failed to store an uploaded product asset.", error);
+    if (createdProductId) await discardAutoCreatedProduct(env, createdProductId, scope.tenantId);
     return noStore(
-      { success: false, error: "Unable to store the product image in D1." },
+      { success: false, code: "upload_failed", error: "The image could not be saved. Please try again." },
       500,
     );
   }
 };
+
+/**
+ * Removes only the product row this same request just created, so a failed
+ * image store does not leave an empty product behind. Pre-existing products
+ * are never touched.
+ */
+async function discardAutoCreatedProduct(
+  env: AssetStoreEnv,
+  productId: string,
+  tenantId: string | null,
+): Promise<void> {
+  try {
+    await env.DB.prepare(
+      `DELETE FROM products WHERE id = ? AND verification_status = 'needs_verification' ${
+        tenantId ? "AND tenant_key_id = ?" : ""
+      } AND NOT EXISTS (SELECT 1 FROM product_assets WHERE product_id = products.id)`,
+    )
+      .bind(productId, ...(tenantId ? [tenantId] : []))
+      .run();
+  } catch (cleanupError) {
+    console.error("Failed to discard an auto-created product after a failed upload.", cleanupError);
+  }
+}
 
 
 type AutoCreateInput = {
   tenantId: string | null;
   tenantBrandName: string | null;
   tenantIndustry: string | null;
+  tenantLocale?: string | null;
   fileName: string;
   bytes: Uint8Array;
   mime: string;
@@ -326,14 +358,20 @@ async function autoCreateProductFromImage(
     }
   }
 
-  const fileStem = input.fileName
+  // Drop camera counters and stray single letters ("2 mug s") so a filename
+  // never becomes the product name unless it reads like a real name.
+  const stemWords = input.fileName
     .replace(/\.[^.]+$/, "")
     .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+    .split(/\s+/)
+    .filter((word) => word.length > 1 && !/^\d+$/.test(word));
+  const fileStem = stemWords.join(" ").length >= 3 ? stemWords.join(" ") : "";
+  const englishTenant = Boolean(input.tenantLocale && !/^ar([-_]|$)/i.test(input.tenantLocale.trim()));
   const inferredName = pickMarketingText(
     [detectedLabel, fileStem],
-    input.skipVision ? "شعار العلامة التجارية" : "منتج جديد",
+    input.skipVision
+      ? (englishTenant ? "Brand logo" : "شعار العلامة التجارية")
+      : (englishTenant ? "New product" : "منتج جديد"),
   );
   const inferredCategory = input.skipVision
     ? "brand_logo"
@@ -347,6 +385,7 @@ async function autoCreateProductFromImage(
         detectedType,
         tenantIndustry: input.tenantIndustry,
         fileName: input.fileName,
+        locale: input.tenantLocale,
       });
 
   const brand = await ensureTenantBrand(env, input.tenantId, input.tenantBrandName);

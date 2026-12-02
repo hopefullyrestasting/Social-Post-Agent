@@ -499,6 +499,8 @@ async function generateSlotCreative(
       phone?: string | null;
       whatsapp?: string | null;
       currency?: string | null;
+      locale?: string | null;
+      rtl?: boolean | null;
     } | null;
     salesLine?: string | null;
     price?: number | null;
@@ -564,6 +566,7 @@ async function generateSlotCreative(
     visualBrief,
   };
 
+  const sceneDirection: "rtl" | "ltr" = tenantBrand?.rtl === false ? "ltr" : "rtl";
   const styles: [ArtDirectionStyleId, ArtDirectionStyleId] = [style1, style2];
   const targetStyle = styles[variantIndex - 1];
   const designSlot: 1 | 2 = variantIndex;
@@ -577,7 +580,7 @@ async function generateSlotCreative(
   const composite = await compositeProductScene(env, compositeReference, sceneContext, {
     styleId: targetStyle,
     slot: designSlot,
-    textDirection: "rtl",
+    textDirection: sceneDirection,
   });
 
   let stageProvider: NanoBananaStageProvider = "studio-fallback";
@@ -589,7 +592,7 @@ async function generateSlotCreative(
     scene = await generateArtDirectedScene(env, targetStyle, sceneContext, {
       seed: seedBase + (variantIndex - 1),
       slot: designSlot,
-      textDirection: "rtl",
+      textDirection: sceneDirection,
     });
     if (!scene?.image && env.GEMINI_API_KEY?.trim()) {
       try {
@@ -597,7 +600,7 @@ async function generateSlotCreative(
           env,
           ART_DIRECTION_STYLES[targetStyle].template,
           sceneContext,
-          { slot: designSlot, textDirection: "rtl" },
+          { slot: designSlot, textDirection: sceneDirection },
         );
         backgroundImage = staged.image;
         stageProvider = staged.provider;
@@ -647,6 +650,8 @@ async function generateSlotCreative(
             phone: tenantBrand.phone ?? null,
             whatsapp: tenantBrand.whatsapp ?? null,
             currency: tenantBrand.currency ?? null,
+            locale: tenantBrand.locale ?? null,
+            rtl: tenantBrand.rtl ?? null,
           }
         : null,
     brandLogoUrl:
@@ -1033,6 +1038,8 @@ interface GenerationContext {
     phone?: string | null;
     whatsapp?: string | null;
     currency?: string | null;
+    locale?: string | null;
+    rtl?: boolean | null;
   } | null;
 }
 
@@ -1362,6 +1369,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           phone: typeof contact.phone === "string" ? contact.phone : null,
           whatsapp: typeof contact.whatsapp === "string" ? contact.whatsapp : null,
           currency: scope.tenant.brand.currency,
+          locale: scope.tenant.brand.locale,
+          rtl: scope.tenant.brand.rtl,
         }
       : null,
   };

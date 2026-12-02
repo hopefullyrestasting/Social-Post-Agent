@@ -54,7 +54,7 @@ export function resolveHeadlineLines(
     const value = candidates[key]?.trim();
     if (!value) continue;
     const normalized = normalizeForCompare(value);
-    if (!normalized || seen.some((earlier) => earlier.includes(normalized))) continue;
+    if (!normalized || seen.some((earlier) => earlier.includes(normalized) || normalized.includes(earlier))) continue;
     resolved[key] = value;
     seen.push(normalized);
   }
@@ -117,6 +117,11 @@ function commonDefs(): string {
       <filter id="card-shadow" x="-20%" y="-30%" width="140%" height="170%">
         <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.12" />
       </filter>
+      <linearGradient id="headline-scrim" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#050B14" stop-opacity="0.72" />
+        <stop offset="70%" stop-color="#050B14" stop-opacity="0.38" />
+        <stop offset="100%" stop-color="#050B14" stop-opacity="0" />
+      </linearGradient>
       <filter id="pill-shadow" x="-30%" y="-40%" width="160%" height="180%">
         <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.10" />
       </filter>
@@ -310,6 +315,7 @@ function dualToneHeadline(
 
   return `
     <g id="dual-tone-headline" data-layout="upper-center" data-design-slot="${designSlot}" data-text-direction="${direction}" data-fitted-font-size="${fitted.fontSize}" data-fitted-lines="${fitted.lines.length}">
+      <rect id="headline-scrim" x="0" y="0" width="${width}" height="${Math.min(height, Math.round(y + 70))}" fill="url(#headline-scrim)" />
       <g id="sales-copy-editorial" data-metallic-gold="true">
         ${parts.join("\n        ")}
       </g>
@@ -460,12 +466,12 @@ function atmosphericContactBar(
   const centerY = y + Math.round(barH / 2);
   const phone = brand.contact.phone.trim();
   const label = phone
-    ? `${brand.brandName} - للطلب والتواصل:`
+    ? `${brand.brandName} - ${direction === "ltr" ? "Order and contact:" : "للطلب والتواصل:"}`
     : brand.brandName;
   const phoneTspan = phone
     ? `<tspan dx="14" fill="#FFFFFF" font-weight="700" direction="ltr">${escapeXml(phone)}</tspan>`
     : "";
-  const labelTspan = `<tspan fill="#FBBF24" direction="rtl">${escapeXml(label)}</tspan>`;
+  const labelTspan = `<tspan fill="#FBBF24" direction="${direction}">${escapeXml(label)}</tspan>`;
   const spans =
     direction === "ltr" ? `${phoneTspan}${labelTspan}` : `${labelTspan}${phoneTspan}`;
   const fontSize = Math.min(
