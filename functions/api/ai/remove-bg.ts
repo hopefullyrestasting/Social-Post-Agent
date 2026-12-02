@@ -144,6 +144,28 @@ function asPngDataUri(bytes: Uint8Array): string {
   return `data:image/png;base64,${base64FromBytes(bytes)}`;
 }
 
+function parseDataImageUri(value: string): { bytes: Uint8Array; contentType: string } | null {
+  const match = value.match(/^data:(image\/(?:png|jpeg|webp|avif));base64,([A-Za-z0-9+/=\r\n]+)$/i);
+  if (!match) return null;
+  const contentType = normalizeImageContentType(match[1] ?? null);
+  if (!contentType) return null;
+  try {
+    const binary = atob((match[2] ?? "").replace(/\s/g, ""));
+    if (!binary || binary.length > MAX_BYTES) return null;
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    return { bytes, contentType };
+  } catch {
+    return null;
+  }
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", copy.buffer);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function extractImageDataUri(result: unknown): Promise<string | null> {
   if (!result) return null;
   if (typeof result === "string") {
@@ -315,6 +337,55 @@ export async function removePackshotBackgroundServer(
   return null;
 }
 
+export interface PackshotAlphaMask {
+  /** PNG segmentation output; consumers must read its alpha channel only. */
+  maskDataUri: string | null;
+  /** SHA-256 of the exact source image bytes, before segmentation. */
+  sourceSha256: string;
+  sourceMime: string;
+}
+
+export async function createPackshotAlphaMaskFromBytes(
+  env: RemoveBgEnv,
+  bytes: Uint8Array,
+  sourceMime: string,
+): Promise<PackshotAlphaMask | null> {
+  if (!bytes || bytes.length === 0 || bytes.length > MAX_BYTES) return null;
+  if (!ALLOWED_IMAGE_TYPES.has(sourceMime)) return null;
+  const sourceSha256 = await sha256Hex(bytes);
+  const generatedMask = await tryWorkersAi(env, { bytes });
+  return {
+    maskDataUri: generatedMask?.startsWith("data:image/png;base64,")
+      ? generatedMask
+      : null,
+    sourceSha256,
+    sourceMime,
+  };
+}
+
+/**
+ * Creates a separate segmentation layer while retaining the untouched source
+ * bytes as the visible RGB asset. The returned PNG is intended only as an SVG
+ * alpha mask and must never replace the original product layer.
+ */
+export async function createPackshotAlphaMask(
+  env: RemoveBgEnv,
+  imageUrl: string,
+): Promise<PackshotAlphaMask | null> {
+  if (typeof imageUrl !== "string" || !imageUrl.trim()) return null;
+  const source = imageUrl.startsWith("data:image/")
+    ? parseDataImageUri(imageUrl.trim())
+    : await fetchSourceImage(imageUrl.trim());
+  if (!source || source.bytes.length === 0 || source.bytes.length > MAX_BYTES) return null;
+
+  const result = await createPackshotAlphaMaskFromBytes(env, source.bytes, source.contentType);
+  if (!result || result.maskDataUri || imageUrl.startsWith("data:image/")) return result;
+  const removeBgMask = await tryRemoveBgApi(env, imageUrl.trim());
+  return removeBgMask?.startsWith("data:image/png;base64,")
+    ? { ...result, maskDataUri: removeBgMask }
+    : result;
+}
+
 /**
  * Reusable server-side helper for bytes that never had a public URL (dashboard
  * uploads). Returns a transparent PNG data URI, or null when Workers AI is not
@@ -328,91 +399,12 @@ export async function removePackshotBackgroundFromBytes(
   return tryWorkersAi(env, { bytes });
 }
 
-function stripWhiteBackgroundFallback(bytes: Uint8Array): Uint8Array {
-  // Deterministic server-side flood-fill: trim pure white/near-white (RGB > 238)
-  // edge borders so the cutout has real alpha transparency, never a solid white box.
-  const data = bytes.buffer instanceof ArrayBuffer ? bytes.buffer : bytes.buffer;
-  const arr = new Uint8Array(data);
-  // If the image is predominantly white/near-white on the edges, strip them.
-  // We scan the outermost 20-pixel border and if > 90% of pixels have
-  // R>238 AND G>238 AND B>238, treat as white-border and make those pixels transparent.
-  const borderPixels: Array<{ r: number; g: number; b: number; a: number }> = [];
-  const width = Math.round(Math.sqrt(arr.length / 4));
-  const height = Math.round(arr.length / 4 / width) || 1;
-  const borderSize = 20;
 
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      if (x < borderSize || x >= width - borderSize || y < borderSize || y >= height - borderSize) {
-        const i = (y * width + x) * 4;
-        if (i + 3 < arr.length) {
-          borderPixels.push({
-            r: arr[i],
-            g: arr[i + 1],
-            b: arr[i + 2],
-            a: arr[i + 3],
-          });
-        }
-      }
-    }
-  }
-
-  const whiteBorderPixels = borderPixels.filter(
-    (p) => p.r > 238 && p.g > 238 && p.b > 238 && p.a > 0
-  ).length;
-
-  // If more than 90% of border pixels are white/near-white, strip them to alpha=0
-  if (borderPixels.length > 0 && whiteBorderPixels / borderPixels.length > 0.9) {
-    const result = new Uint8Array(arr.length);
-    result.set(arr);
-    for (let i = 0; i < result.length; i += 4) {
-      if (result[i] > 238 && result[i + 1] > 238 && result[i + 2] > 238 && result[i + 3] > 0) {
-        result[i + 3] = 0; // make transparent
-      }
-    }
-    return result;
-  }
-
-  return arr;
-}
-
-export const onRequestGet: PagesFunction<RemoveBgEnv> = async ({ request }) => {
-  const url = new URL(request.url);
-  const encoded = url.searchParams.get("url");
-  if (!encoded) {
-    return Response.json(
-      { success: false, error: "Missing url parameter." },
-      { status: 400 }
-    );
-  }
-
-  try {
-    const decoded = decodeURIComponent(encoded);
-    const proxyResult = await fetchSourceImage(decoded);
-    if (!proxyResult) {
-      return Response.json(
-        { success: false, error: "Unable to fetch proxy image." },
-        { status: 502 }
-      );
-    }
-
-    // Strip white/near-white borders to real alpha transparency
-    const cleanedBytes = stripWhiteBackgroundFallback(proxyResult.bytes);
-
-    return Response.json({
-      success: true,
-      image: `data:${proxyResult.contentType};base64,${base64FromBytes(cleanedBytes)}`,
-      kind: "data-uri",
-      format: proxyResult.contentType.replace("image/", ""),
-    });
-  } catch (error) {
-    console.error("proxy-image endpoint failed.", error);
-    return Response.json(
-      { success: false, error: "Proxy image request failed." },
-      { status: 500 }
-    );
-  }
-};
+export const onRequestGet: PagesFunction<RemoveBgEnv> = async () =>
+  Response.json(
+    { success: false, error: "This endpoint does not support GET." },
+    { status: 405, headers: { Allow: "POST" } },
+  );
 
 export const onRequestPost: PagesFunction<RemoveBgEnv> = async ({ request, env }) => { let payload: unknown = {};;
   try {

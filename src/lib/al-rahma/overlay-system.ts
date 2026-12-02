@@ -76,12 +76,16 @@ export interface OverlayOptions {
    * duplicated; typography/UI layers are rendered on top.
    */
   stagedImageUrl?: string | null;
-  /** True when stagedImageUrl is a reference-conditioned composite that already contains the product. */
+  /** True only when legacy/imported staged artwork already contains the product. */
   stagedImageContainsProduct?: boolean;
   /** Uploaded brand logo (URL or data URI) shown in the floating emblem. */
   brandLogoUrl?: string | null;
   /** Tenant brand context for multi-tenant rendering. */
   brand?: TenantBrandSource | BrandConfig | null;
+  /** Separate segmentation PNG; its alpha channel is used as the product mask. */
+  productAlphaMaskUrl?: string | null;
+  /** SHA-256 of the original RGB asset, verified again during PNG export. */
+  productSourceSha256?: string | null;
   productImageUrl?: string | null;
   headline?: string;
   /** Prominent sales copy (4-8 words, benefit-only). */
@@ -108,7 +112,9 @@ export interface OverlayOptions {
   occasion?: OccasionGreetingInput | null;
 }
 
-function commonDefs(): string {
+function commonDefs(width: number, height: number): string {
+  const reflectionY = Math.round(height * 0.58);
+  const reflectionHeight = Math.round(height * 0.07);
   return `
     <defs>
       <filter id="soft-drop" x="-30%" y="-30%" width="160%" height="180%">
@@ -153,15 +159,15 @@ function commonDefs(): string {
         <feGaussianBlur stdDeviation="12" />
       </filter>
       <clipPath id="reflection-clip">
-        <rect x="0" y="1240" width="1080" height="270" />
+        <rect x="0" y="${reflectionY}" width="${width}" height="${reflectionHeight}" />
       </clipPath>
       <linearGradient id="reflection-fade-gradient" x1="0%" y1="0%" x2="0%" y2="100%">
         <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34" />
         <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.12" />
         <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
       </linearGradient>
-      <mask id="reflection-fade" maskUnits="userSpaceOnUse" x="0" y="1240" width="1080" height="270">
-        <rect x="0" y="1240" width="1080" height="270" fill="url(#reflection-fade-gradient)" />
+      <mask id="reflection-fade" maskUnits="userSpaceOnUse" x="0" y="${reflectionY}" width="${width}" height="${reflectionHeight}">
+        <rect x="0" y="${reflectionY}" width="${width}" height="${reflectionHeight}" fill="url(#reflection-fade-gradient)" />
       </mask>
       <filter id="reflection-blur" x="-15%" y="-15%" width="130%" height="130%">
         <feGaussianBlur stdDeviation="2.5" />
@@ -215,13 +221,17 @@ function commonDefs(): string {
   `;
 }
 
-function floatingEmblem(brandLogoUrl: string | null | undefined): string {
-  // Top-right floating emblem x=830..1010, y=55..235 (no solid header bar)
-  const logo = brandLogoUrl?.trim() || null;
-  const boxX = 830;
-  const boxY = 55;
+function floatingEmblem(
+  brandLogoUrl: string | null | undefined,
+  direction: TextDirection,
+  width: number,
+): string {
   const boxW = 180;
   const boxH = 180;
+  const gutter = Math.round(width * 0.06);
+  const boxX = direction === "rtl" ? width - gutter - boxW : gutter;
+  const boxY = gutter;
+  const logo = brandLogoUrl?.trim() || null;
   const cx = boxX + boxW / 2;
   const cy = boxY + boxH / 2;
 
@@ -268,10 +278,10 @@ function dualToneHeadline(
   const line3 = resolvedLines.line3 ?? "";
   if (!line1 && !line2 && !line3) return "";
 
-  // Geometry guard: place the headline inside the reserved upper zone and keep
+  // Geometry guard: place the headline inside the reserved below-product zone and keep
   // a deterministic fit measurement for QA. The master 76/78/42px type scale
   // stays fixed so the signed-off art direction does not drift between batches.
-  const headlineZone = createAdZones(width, height).headlineZone;
+  const headlineZone = createAdZones(width, height, {}, direction).headlineZone;
   const renderedHeadlineZone = {
     ...headlineZone,
     y: headlineZone.y,
@@ -309,7 +319,8 @@ function dualToneHeadline(
   }
 
   return `
-    <g id="dual-tone-headline" data-layout="upper-center" data-design-slot="${designSlot}" data-text-direction="${direction}" data-fitted-font-size="${fitted.fontSize}" data-fitted-lines="${fitted.lines.length}">
+    <g id="dual-tone-headline" data-layout="below-product-center" data-design-slot="${designSlot}" data-text-direction="${direction}" data-fitted-font-size="${fitted.fontSize}" data-fitted-lines="${fitted.lines.length}">
+      <rect x="${headlineZone.x}" y="${headlineZone.y - 28}" width="${headlineZone.width}" height="${renderedHeadlineZone.height + 56}" rx="18" fill="#061826" fill-opacity="0.42" />
       <g id="sales-copy-editorial" data-metallic-gold="true">
         ${parts.join("\n        ")}
       </g>
@@ -335,20 +346,33 @@ function isTransparentCutout(productUrl: string): boolean {
 
 function heroPackshot(
   width: number,
+  height: number,
   productUrl: string | null | undefined,
-  options?: { staged?: boolean },
+  options?: {
+    staged?: boolean;
+    alphaMaskUrl?: string | null;
+    sourceSha256?: string | null;
+  },
 ): string {
   if (options?.staged) {
     return "";
   }
 
   const cx = width / 2;
-  const packshotX = 190;
-  const packshotY = 380;
-  const packshotW = 700;
-  const packshotH = 860;
-  const reflectFrom = 1240;
-  const reflectTo = 1480;
+  const packshotW = Math.round(width * 0.648);
+  const packshotX = Math.round((width - packshotW) / 2);
+  const packshotY = Math.round(height * 0.145);
+  const packshotH = Math.round(height * 0.43);
+  const reflectFrom = Math.round(height * 0.58);
+  const reflectTo = Math.round(height * 0.65);
+  const reflectionHeight = reflectTo - reflectFrom;
+  const sourceSha256 = /^[a-f0-9]{64}$/i.test(options?.sourceSha256 ?? "")
+    ? options?.sourceSha256
+    : null;
+  const alphaMaskUrl = options?.alphaMaskUrl?.startsWith("data:image/png;base64,")
+    ? options.alphaMaskUrl
+    : null;
+  const immutable = Boolean(sourceSha256 && alphaMaskUrl);
 
   if (!productUrl) {
     return `
@@ -365,32 +389,35 @@ function heroPackshot(
   // at 100% vibrancy; prefer clean alpha cutouts (BRIA RMBG) for true separation.
   const blendStyle = "";
   const blendMarker = cutout ? "cutout" : "alpha-preserve";
-  const imageFilter = cutout
+  const imageFilter = immutable
+    ? ""
+    : cutout
     ? ' filter="url(#soft-drop)"'
     : ' filter="url(#soft-drop)"';
-  const rimWrapOpen = cutout
+  const rimWrapOpen = immutable
+    ? '<g data-rim="disabled-for-pixel-integrity">'
+    : cutout
     ? '<g filter="url(#rim-light)" data-rim="true">'
     : '<g data-rim="soft">';
   const rimWrapClose = "</g>";
 
   const metallicFloor = `
       <g id="metallic-floor" data-metallic="true">
-        <rect x="0" y="${reflectFrom}" width="${width}" height="250" fill="url(#metallic-floor-sheen)" />
+        <rect x="0" y="${reflectFrom}" width="${width}" height="${reflectionHeight}" fill="url(#metallic-floor-sheen)" />
         <rect x="140" y="${reflectFrom + 2}" width="${width - 280}" height="3" fill="url(#metallic-horizon-highlight)" />
         ${cutout ? `<ellipse id="metallic-contact-shadow" cx="${cx}" cy="${reflectFrom - 4}" rx="300" ry="30" fill="url(#metallic-contact-shadow-gradient)" />` : `<ellipse id="metallic-contact-shadow-soft" cx="${cx}" cy="${reflectFrom - 4}" rx="280" ry="24" fill="url(#metallic-contact-shadow-gradient)" fill-opacity="0.55" />`}
       </g>`;
 
   return `
     <g id="packshot-hero" data-packshot-hero="true" data-layout="packshot-hero" data-blend="${blendMarker}" data-metallic="true"><g id="product-packshot-hero"></g>
+      ${alphaMaskUrl && sourceSha256 ? `<defs><mask id="product-alpha-mask" maskUnits="userSpaceOnUse" mask-type="alpha" style="mask-type:alpha" x="${packshotX}" y="${packshotY}" width="${packshotW}" height="${packshotH}"><image href="${escapeXml(alphaMaskUrl)}" x="${packshotX}" y="${packshotY}" width="${packshotW}" height="${packshotH}" preserveAspectRatio="xMidYMid meet" /></mask></defs>` : ""}
       ${metallicFloor}
       <g id="packshot" data-packshot="true">
         ${rimWrapOpen}
-        <image data-packshot="true" data-blend="${blendMarker}" href="${escapeXml(productUrl)}" x="${packshotX}" y="${packshotY}" width="${packshotW}" height="${packshotH}" preserveAspectRatio="xMidYMid meet"${imageFilter}${blendStyle} />
+        <image data-packshot="true" data-blend="${blendMarker}"${sourceSha256 ? ` data-immutable-source="true" data-source-sha256="${sourceSha256}" data-resampling="svg-preserveAspectRatio; final-canvas-raster"` : ""} href="${escapeXml(productUrl)}" x="${packshotX}" y="${packshotY}" width="${packshotW}" height="${packshotH}" preserveAspectRatio="xMidYMid meet"${alphaMaskUrl && sourceSha256 ? ' mask="url(#product-alpha-mask)"' : ""}${imageFilter}${blendStyle} />
         ${rimWrapClose}
       </g>
-      <g id="packshot-reflection" clip-path="url(#reflection-clip)" mask="url(#reflection-fade)" filter="url(#reflection-blur)" data-reflect-from="${reflectFrom}" data-reflect-to="${reflectTo}">
-        <image id="packshot-reflection-image" data-reflection="true" data-blend="${blendMarker}" data-reflect-from="${reflectFrom}" data-reflect-to="${reflectTo}" href="${escapeXml(productUrl)}" x="${packshotX}" y="${packshotY}" width="${packshotW}" height="${packshotH}" preserveAspectRatio="xMidYMid meet" transform="translate(0, 2480) scale(1, -1)"${blendStyle} />
-      </g>
+      ${sourceSha256 ? "" : `<g id="packshot-reflection" clip-path="url(#reflection-clip)" mask="url(#reflection-fade)" filter="url(#reflection-blur)" data-reflect-from="${reflectFrom}" data-reflect-to="${reflectTo}"><image id="packshot-reflection-image" data-reflection="true" data-blend="${blendMarker}" data-reflect-from="${reflectFrom}" data-reflect-to="${reflectTo}" href="${escapeXml(productUrl)}" x="${packshotX}" y="${packshotY}" width="${packshotW}" height="${packshotH}" preserveAspectRatio="xMidYMid meet" transform="translate(0, ${reflectFrom * 2}) scale(1, -1)"${blendStyle} /></g>`}
     </g>
   `;
 }
@@ -419,8 +446,8 @@ function promoBadge(
         <rect width="160" height="46" rx="23" fill="#DC2626" />
         <text x="80" y="31" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="20" font-weight="900" fill="#FFFFFF" text-anchor="middle" ${dir}>خصم ${promotion.discountPercent}%</text>
       </g>
-      <text x="${anchors.priceX}" y="74" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="44" font-weight="900" fill="url(#headline-gold-gradient)" stroke="url(#metallic-gold-rim)" stroke-opacity="0.5" stroke-width="0.9" paint-order="stroke" filter="url(#metallic-text-depth)" text-anchor="${anchors.priceAnchor}" ${dir}${textFitAttributes(`${formatPriceValue(promotion.promoPrice)} ${currency}`, (badgeWidth - 80) / 2, 44)}>${escapeXml(formatPriceValue(promotion.promoPrice))} ${escapeXml(currency)}</text>
-      <text x="${anchors.offerX}" y="98" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="20" font-weight="700" fill="#F8FAFC" fill-opacity="0.78" text-anchor="${anchors.offerAnchor}" ${dir} text-decoration="line-through"${textFitAttributes(`${formatPriceValue(promotion.originalPrice)} ${currency}`, (badgeWidth - 80) / 2, 20)}>${escapeXml(formatPriceValue(promotion.originalPrice))} ${escapeXml(currency)}</text>
+      <text id="promo-price" x="${anchors.priceX}" y="74" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="44" font-weight="900" fill="url(#headline-gold-gradient)" stroke="url(#metallic-gold-rim)" stroke-opacity="0.5" stroke-width="0.9" paint-order="stroke" filter="url(#metallic-text-depth)" text-anchor="${anchors.priceAnchor}" ${dir}${textFitAttributes(`${formatPriceValue(promotion.promoPrice)} ${currency}`, (badgeWidth - 80) / 2, 44)}>${escapeXml(formatPriceValue(promotion.promoPrice))} ${escapeXml(currency)}</text>
+      <text id="promo-original-price" x="${anchors.offerX}" y="98" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="20" font-weight="700" fill="#F8FAFC" fill-opacity="0.78" text-anchor="${anchors.offerAnchor}" ${dir} text-decoration="line-through"${textFitAttributes(`${formatPriceValue(promotion.originalPrice)} ${currency}`, (badgeWidth - 80) / 2, 20)}>${escapeXml(formatPriceValue(promotion.originalPrice))} ${escapeXml(currency)}</text>
     </g>
   `;
 }
@@ -443,8 +470,8 @@ function operatorOfferBadge(
   return `
     <g id="operator-offer-badge" data-price="${escapeXml(priceText)}" data-offer="${escapeXml(offerText)}" data-text-direction="${direction}" transform="translate(${x}, ${y})" filter="url(#card-shadow)">
       <rect width="${badgeWidth}" height="${height}" rx="24" fill="#061826" fill-opacity="0.62" stroke="url(#metallic-gold-rim)" stroke-width="2.5" />
-      ${priceText ? `<text x="${anchors.priceX}" y="62" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="46" font-weight="900" fill="url(#headline-gold-gradient)" filter="url(#metallic-text-depth)" text-anchor="${anchors.priceAnchor}" ${dir}${textFitAttributes(priceText, priceWidth, 46)}>${escapeXml(priceText)}</text>` : ""}
-      ${offerText ? `<text x="${priceText ? anchors.offerX : badgeWidth / 2}" y="${priceText ? 104 : 64}" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="30" font-weight="700" fill="#F8FAFC" text-anchor="${priceText ? anchors.offerAnchor : "middle"}" ${dir}${textFitAttributes(offerText, offerWidth, 30)}>${escapeXml(offerText)}</text>` : ""}
+      ${priceText ? `<text id="operator-price" x="${anchors.priceX}" y="62" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="46" font-weight="900" fill="url(#headline-gold-gradient)" filter="url(#metallic-text-depth)" text-anchor="${anchors.priceAnchor}" ${dir}${textFitAttributes(priceText, priceWidth, 46)}>${escapeXml(priceText)}</text>` : ""}
+      ${offerText ? `<text id="operator-offer" x="${priceText ? anchors.offerX : badgeWidth / 2}" y="${priceText ? 104 : 64}" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="30" font-weight="700" fill="#F8FAFC" text-anchor="${priceText ? anchors.offerAnchor : "middle"}" ${dir}${textFitAttributes(offerText, offerWidth, 30)}>${escapeXml(offerText)}</text>` : ""}
     </g>
   `;
 }
@@ -513,7 +540,7 @@ export class OverlaySystem {
     const zones = createAdZones(width, height, {
       price: hasCommercialBadge,
       offer: hasCommercialBadge,
-    });
+    }, direction);
     const shouldShowLogo =
       opts.showLogo !== false &&
       (brand.id === AL_RAHMA_BRAND_CONFIG.id || Boolean(brandLogoUrl?.trim()));
@@ -522,9 +549,7 @@ export class OverlaySystem {
     const badgeHeight = promotion ? 120 : offerText ? 132 : 96;
     const textHalfWidth = Math.max(1, (badgeWidth - 80) / 2);
     const badgeTextY = commercialBadgeYForSize(width, height);
-    const productZone = stagedContainsProduct
-      ? zones.productZone
-      : { x: 190, y: 380, width: 700, height: 860 };
+    const productZone = zones.productZone;
     const priceZone = hasCommercialBadge
       ? {
           x: direction === "ltr" ? badgeX + 28 : width / 2 + 12,
@@ -541,9 +566,7 @@ export class OverlaySystem {
           height: badgeHeight,
         }
       : null;
-    const logoZone = shouldShowLogo
-      ? { x: 830, y: 55, width: 180, height: 180 }
-      : null;
+    const logoZone = shouldShowLogo ? zones.logoZone : null;
     const footerZone =
       opts.showFooterBar === false
         ? null
@@ -583,12 +606,16 @@ export class OverlaySystem {
 
     const svg = `
       <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" dir="${direction}" data-layout-zones="${zonesCollisionFree ? "collision-free" : "overlap"}" role="img" aria-label="${escapeXml(brand.brandName)}">
-        ${commonDefs()}
+        ${commonDefs(width, height)}
         <g id="scene-background" data-template="${template}" data-staged-product="${stagedContainsProduct ? "true" : "false"}"${stagedContainsProduct ? ' data-ai-composite="true"' : ""}>${background.markup}</g>
-        ${shouldShowLogo ? floatingEmblem(brandLogoUrl) : ""}
+        ${shouldShowLogo ? floatingEmblem(brandLogoUrl, direction, width) : ""}
         ${shouldShowLogo ? '<g id="top-header-pill" data-layout="floating-emblem-compat"></g>' : ""}
+        ${heroPackshot(width, height, productUrl, {
+          staged: Boolean(stagedImageUrl),
+          alphaMaskUrl: opts.productAlphaMaskUrl,
+          sourceSha256: opts.productSourceSha256,
+        })}
         ${dualToneHeadline(width, height, headline, benefit, headlineLines, brand, designSlot, direction)}
-        ${heroPackshot(width, productUrl, { staged: Boolean(stagedImageUrl) })}
         ${promotion
           ? promoBadge(width, commercialBadgeYForSize(width, height), promotion, brand, direction)
           : priceText || offerText

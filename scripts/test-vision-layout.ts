@@ -58,7 +58,8 @@ for (const [id, industry, category, surfaceCue] of industryCases) {
   assert.equal(profile.id, id);
   assert.match(profile.lighting, /\S+/);
   assert.match(profile.composition, /\S+/);
-  assert.match(profile.negativeSpace, /upper 35%/);
+  assert.match(profile.negativeSpace, /top logo safe area/);
+  assert.match(profile.negativeSpace, /(?:beneath|below) the product/);
   assert.match(profile.surfaces, new RegExp(surfaceCue, "i"));
   const profileBrief = parseProductVisualBrief(
     {},

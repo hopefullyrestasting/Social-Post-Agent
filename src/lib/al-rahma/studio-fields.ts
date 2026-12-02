@@ -117,6 +117,7 @@ export function buildStudioSalesLine(input: {
   detectedType?: string | null;
   tenantIndustry?: string | null;
   fileName?: string | null;
+  language?: "ar" | "en";
 }): string {
   const fileStem = (input.fileName ?? "")
     .replace(/\.[^.]+$/, "")
@@ -131,6 +132,11 @@ export function buildStudioSalesLine(input: {
   ]
     .map((item) => cleanMarketingText(collapse(item ?? ""), ""))
     .find((item) => item.length > 0);
+  if (input.language === "en") {
+    const category = source || "your selection";
+    const candidate = `Quality ${category} for your everyday`;
+    return sanitizeSalesLine(candidate) || "Quality choice for your space";
+  }
   if (!source) return "منتج مختار بعناية لك";
   const category = source.split(/\s+/).slice(0, 3).join(" ");
   const candidate = `جودة ${category} مميزة لك`;

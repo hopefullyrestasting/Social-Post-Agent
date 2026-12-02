@@ -17,6 +17,8 @@ import {
   normalizeImageMime,
   MAX_IMAGE_BYTES,
 } from "./_image";
+import { base64FromBytes } from "./_image";
+import { MAX_EMBEDDED_CHARS } from "./_store";
 import { resolveTenantScope } from "../_tenant";
 import {
   isHttpUrl,
@@ -101,6 +103,8 @@ export const onRequestPost: PagesFunction<UploadEnv> = async ({
     return noStore({ success: false, error: "Invalid productId." }, 400);
   }
 
+  const language = textField(form, "language").toLowerCase();
+  const copyLanguage: "ar" | "en" = language.startsWith("ar") ? "ar" : "en";
   const salesLineInput = textField(form, "salesLine").slice(0, 120);
   if (salesLineInput && !isSafeSalesLine(salesLineInput)) {
     return noStore(
@@ -178,6 +182,12 @@ export const onRequestPost: PagesFunction<UploadEnv> = async ({
 
   try {
     const sourceBytes = new Uint8Array(await imageFile.arrayBuffer());
+    if (!env.PRODUCT_ASSETS && assetRole === "product") {
+      const embeddedLength = `data:${mime};base64,${base64FromBytes(sourceBytes)}`.length;
+      if (embeddedLength > MAX_EMBEDDED_CHARS) {
+        return noStore({ success: false, error: "الصورة كبيرة جدًا بعد المعالجة. اختر صورة أصغر أو JPEG بدقة أقل." }, 413);
+      }
+    }
     let product = productId ? await loadProduct(env, productId, scope.tenantId) : null;
     let autoCreated = false;
     let resolvedSalesLine = salesLine;
@@ -194,6 +204,7 @@ export const onRequestPost: PagesFunction<UploadEnv> = async ({
         bytes: sourceBytes,
         mime,
         salesLine,
+        language: copyLanguage,
         skipVision: assetRole === "logo",
       });
       product = await loadProduct(env, created.productId, scope.tenantId);
@@ -296,6 +307,7 @@ type AutoCreateInput = {
   bytes: Uint8Array;
   mime: string;
   salesLine: string;
+  language: "ar" | "en";
   skipVision?: boolean;
 };
 
@@ -329,6 +341,7 @@ async function autoCreateProductFromImage(
   const fileStem = input.fileName
     .replace(/\.[^.]+$/, "")
     .replace(/[_-]+/g, " ")
+    .replace(/\b(?:small|medium|large|xl|xxl|s|m|l|\d+(?:gb|ml|g|kg|cm|mm|inch|in))\b/gi, "")
     .replace(/\s+/g, " ")
     .trim();
   const inferredName = pickMarketingText(
@@ -346,8 +359,7 @@ async function autoCreateProductFromImage(
         detectedLabel,
         detectedType,
         tenantIndustry: input.tenantIndustry,
-        fileName: input.fileName,
-      });
+        fileName: input.fileName,        language: input.language,      });
 
   const brand = await ensureTenantBrand(env, input.tenantId, input.tenantBrandName);
   const id = crypto.randomUUID();

@@ -240,16 +240,18 @@ assert.notEqual(variants[0].svgOverlay, variants[1].svgOverlay, "Variants must d
     // Fallback packshot hero remains podium-free with a true mirror reflection.
     assert.equal(/id="[^"]*podium[^"]*"/.test(result.svgOverlay), false, "No podium element markup allowed.");
     assert.ok(
-      result.svgOverlay.includes('x="190" y="380" width="700" height="860"'),
-      "Fallback hero packshot must keep stable geometry (x=190,y=380,w=700,h=860).",
+      result.svgOverlay.includes('x="190" y="278" width="700" height="826"'),
+      "Fallback hero packshot must keep stable geometry inside the central product zone.",
     );
     assert.ok(result.svgOverlay.includes('id="packshot-reflection"'), "Hero must render a clipped mirror reflection group.");
     assert.ok(result.svgOverlay.includes('data-reflection="true"'), "Reflection image must be marked data-reflection=true for PNG export.");
     assert.ok(
-      result.svgOverlay.includes('transform="translate(0, 2480) scale(1, -1)"'),
-      "Reflection must flip the packshot vertically about y=1240.",
+      result.svgOverlay.includes('transform="translate(0, 2228) scale(1, -1)"'),
+      "Reflection must flip the packshot vertically about its central grounding line.",
     );
-    assert.ok(result.svgOverlay.includes('data-reflect-from="1240"') && result.svgOverlay.includes('data-reflect-to="1480"'));
+    assert.ok(result.svgOverlay.includes('data-reflect-from="1114"') && result.svgOverlay.includes('data-reflect-to="1248"'));
+    assert.ok(result.svgOverlay.indexOf('id="packshot-hero"') < result.svgOverlay.indexOf('id="dual-tone-headline"'));
+    assert.ok(result.svgOverlay.includes('data-layout="below-product-center"'));
     assert.ok(result.svgOverlay.includes('mask="url(#reflection-fade)"'), "Reflection must use the alpha-fade mask.");
     assert.ok(result.svgOverlay.includes('filter="url(#reflection-blur)"'), "Reflection must use the blur filter.");
     assert.ok(result.svgOverlay.includes('stdDeviation="2.5"'), "Reflection blur must be 2.5px.");
@@ -308,7 +310,7 @@ const cutoutOverlay = OverlaySystem.generateOverlaySvg({
   ctaText: "اطلب عبر واتساب",
   availabilityText: "متوفر في المخزن",
 });
-assert.ok(cutoutOverlay.includes('x="190" y="380" width="700" height="860"'), "Cutout hero must use stable geometry.");
+assert.ok(cutoutOverlay.includes('x="190" y="278" width="700" height="826"'), "Cutout hero must use stable geometry.");
 assert.ok(cutoutOverlay.includes('data-blend="cutout"'), "Transparent cutout must be marked data-blend=cutout.");
 assert.equal(cutoutOverlay.includes('mix-blend-mode:multiply'), false, "Transparent cutout must not use multiply blend.");
 assert.ok(cutoutOverlay.includes('filter="url(#soft-drop)"'), "Transparent cutout must render with soft drop shadow.");
@@ -498,8 +500,15 @@ assert.equal(tenantBrand.visual.primaryColors.emerald, "#112233");
 const tenantCopy = ArabicCopywriter.generatePost(verifiedProduct, "product_information", { variant: 1, brand: tenantBrand });
 assert.ok(tenantCopy.fullPostText.includes("Acme Bakery"));
 assert.ok(!tenantCopy.fullPostText.includes(brand.brandName) || brand.brandName === "Acme Bakery");
-const tenantOverlay = OverlaySystem.generateOverlaySvg({ headline: "عرض خاص", benefitLine: "جودة طازجة كل يوم", brand: tenantBrand, productImageUrl: verifiedProduct.productImageUrl });
+const tenantOverlay = OverlaySystem.generateOverlaySvg({
+  headline: "عرض خاص",
+  benefitLine: "جودة طازجة كل يوم",
+  brand: tenantBrand,
+  brandLogoUrl: "https://example.test/brand-logo.png",
+  productImageUrl: verifiedProduct.productImageUrl,
+});
 assert.ok(tenantOverlay.includes("Acme Bakery"));
+assert.ok(tenantOverlay.includes('href="https://example.test/brand-logo.png" x="853" y="83"'));
 assert.ok(!tenantOverlay.includes("متاح توصيل"));
 
 // --- Overlay ----------------------------------------------------------------
@@ -521,9 +530,9 @@ assert.ok(overlay.includes(brand.contact.phone));
 assert.ok(overlay.includes("ترطيب") && overlay.includes("عميق"), "Benefit line text must render in overlay.");
 assert.ok(overlay.includes('data-packshot="true"'));
 assert.equal(/id="[^"]*podium[^"]*"/.test(overlay), false, "Overlay must have no podium markup.");
-assert.ok(overlay.includes('x="190" y="380" width="700" height="860"'));
+assert.ok(overlay.includes('x="190" y="278" width="700" height="826"'));
 assert.ok(overlay.includes('id="packshot-reflection"'));
-assert.ok(overlay.includes('transform="translate(0, 2480) scale(1, -1)"'));
+assert.ok(overlay.includes('transform="translate(0, 2228) scale(1, -1)"'));
 assert.ok(overlay.includes('mask="url(#reflection-fade)"') && overlay.includes('filter="url(#reflection-blur)"'));
 assert.equal(overlay.includes('mix-blend-mode:multiply'), false, "Overlay must not use destructive multiply blending.");
 assert.ok(/data-blend="(cutout|alpha-preserve)"/.test(overlay), "Overlay packshot must be color-preserving.");
@@ -535,11 +544,19 @@ assert.ok(overlay.includes('font-size="76"') && overlay.includes('font-size="78"
 assert.ok(overlay.includes('id="sales-copy-editorial"') && overlay.includes('data-metallic-gold="true"'));
 assert.ok(overlay.includes('id="contact-block"') && overlay.includes('id="contact-vignette"'));
 assert.ok(overlay.includes('y="1770"') && overlay.includes('fill="#FBBF24"'));
+const englishOverlay = OverlaySystem.generateOverlaySvg({
+  headline: "English campaign",
+  brandLogoUrl: "https://example.test/brand-logo.png",
+  productImageUrl: verifiedProduct.productImageUrl,
+  textDirection: "ltr",
+});
+assert.ok(englishOverlay.includes('id="floating-emblem"'));
+assert.ok(englishOverlay.includes('href="https://example.test/brand-logo.png" x="83" y="83"'));
+assert.ok(englishOverlay.includes('data-layout="below-product-center"'));
 assert.equal(overlay.includes('href="/studio-scenes/'), false);
 assert.equal(overlay.includes("..."), false);
 
-// Reference-conditioned composite: the generated scene already contains the
-// authentic product, so the overlay must not paste a second (flat) packshot.
+// Legacy staged artwork can still be displayed without duplicating its product.
 const compositeOverlay = OverlaySystem.generateOverlaySvg({
   width: 1080,
   height: 1920,
@@ -583,7 +600,7 @@ for (const rel of dynamicBrandFiles) {
 assert.equal(readFileSync(join(repoRoot, "src/lib/al-rahma/overlay-system.ts"), "utf8").includes("متاح توصيل"), false, "overlay-system must not hardcode legacy delivery string");
 
 console.log(
-  "Al Rahma pipeline tests passed: BrandConfig, 4-8 benefit-only copy (no usage, no ellipsis), luxury editorial/outdoor art direction (floating emblem, dual-tone 3D headline, atmospheric contact vignette), fallback botanical-horizon hero with mirror reflection, composite-aware hero, adaptive palettes, multiply white-box protection, socialCaption, quality gate, promos, 48h cultural greeting, and single-source brand identity.",
+  "Al Rahma pipeline tests passed: BrandConfig, verified-claim copy, separated product and below-product copy layout, locale-aware logo placement, fallback editorial hero, legacy staged-asset compatibility, adaptive palettes, socialCaption, quality gate, promotions, and single-source brand identity.",
 );
 })().catch((error) => {
   console.error(error);

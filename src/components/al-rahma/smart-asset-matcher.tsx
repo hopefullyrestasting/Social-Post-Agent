@@ -109,7 +109,6 @@ type SmartRow = {
   prepared: PreparedImage | null;
   status: RowStatus;
   productId: string;
-  autoCutout: boolean;
   match: VisionMatch | null;
   note: string;
   message: string;
@@ -269,13 +268,11 @@ async function scanAsset(
 async function commitAsset(
   productId: string,
   prepared: PreparedImage,
-  autoCutout: boolean,
   sourceUrl: string,
 ): Promise<CommitResponse & { autoCreated?: boolean; product?: { id: string; name_arabic?: string } }> {
   if (!productId) {
     const form = new FormData();
     form.append("imageFile", prepared.blob, prepared.name);
-    form.append("autoCutout", autoCutout ? "true" : "false");
     form.append("autoCreate", "true");
     if (sourceUrl) form.append("sourceUrl", sourceUrl);
     const response = await fetch("/api/assets/upload", {
@@ -300,7 +297,6 @@ async function commitAsset(
     body: JSON.stringify({
       productId,
       imageDataUrl: prepared.dataUrl,
-      autoCutout,
       sourceUrl: sourceUrl || undefined,
       fileName: prepared.name,
     }),
@@ -444,7 +440,6 @@ export default function SmartAssetMatcher({ pendingCount, onVerified }: Props) {
         prepared: null,
         status: "scanning",
         productId: "",
-        autoCutout: true,
         match: null,
         note: "",
         message: "جارٍ تجهيز الصورة…",
@@ -532,25 +527,19 @@ export default function SmartAssetMatcher({ pendingCount, onVerified }: Props) {
     let saved = 0;
     let failed = 0;
     const verifiedIds: string[] = [];
-    const cutoutCount = { applied: 0, skipped: 0 };
-
     for (const row of targets) {
-      patchRow(row.key, { status: "committing", message: "جارٍ القص والحفظ في D1…" });
+      patchRow(row.key, { status: "committing", message: "جارٍ حفظ المصدر الأصلي وتوثيق المنتج…" });
       try {
         const body = await commitAsset(
           row.productId,
           row.prepared!,
-          row.autoCutout,
           trimmedSource,
         );
         saved += 1;
         const resolvedProductId = row.productId || body.product?.id || "";
         if (resolvedProductId) verifiedIds.push(resolvedProductId);
-        if (body.cutout?.applied) cutoutCount.applied += 1;
-        else cutoutCount.skipped += 1;
-
         const cutoutNote = body.cutout?.applied
-          ? " · قص خلفية شفاف"
+          ? " · قناع Alpha جاهز"
           : body.cutout?.note
             ? ` · ${body.cutout.note}`
             : "";
@@ -583,9 +572,7 @@ export default function SmartAssetMatcher({ pendingCount, onVerified }: Props) {
       markLocallyVerified(productId);
     }
 
-    const summary = `تم اعتماد ${saved} صورة${failed > 0 ? ` وفشل ${failed}` : ""} · قص خلفية شفاف لـ ${cutoutCount.applied}${
-      cutoutCount.skipped > 0 ? ` واحتُفظ بالأصل لـ ${cutoutCount.skipped}` : ""
-    }. الصور متاحة الآن لمولد «أفق نباتي بسيط».`;
+    const summary = `تم اعتماد ${saved} صورة${failed > 0 ? ` وفشل ${failed}` : ""}. تم حفظ الصور الأصلية دون تعديل، وتُنشأ أقنعة Alpha المنفصلة عند توليد الإعلانات.`;
     setBatchMessage(summary);
     setFeedback(summary);
     if (saved > 0) onVerified(summary);
@@ -623,7 +610,8 @@ export default function SmartAssetMatcher({ pendingCount, onVerified }: Props) {
           <p className="mt-1 max-w-3xl text-sm text-slate-500">
             أفلت صور الموبايل أو واتساب كما هي. الذكاء الاصطناعي يقرأ اسم
             البراند والمنتج على العبوة، يطابقها مع منتجات D1، ثم تعتمد كل
-            الصور دفعة واحدة بقص خلفية شفاف وتوثيق فوري للمنتج.
+            الصور دفعة واحدة مع حفظ المصدر الأصلي دون تعديل. تُنشأ أقنعة Alpha
+            المنفصلة وقت توليد الإعلان.
           </p>
           <p className="mt-1 text-xs text-slate-400">
             {pending} منتج بانتظار الصور · موثّق {verified} من {total}
@@ -738,9 +726,6 @@ export default function SmartAssetMatcher({ pendingCount, onVerified }: Props) {
                     المنتج في D1
                   </th>
                   <th className="px-3 py-2 text-right font-semibold">الثقة</th>
-                  <th className="px-3 py-2 text-right font-semibold">
-                    قص الخلفية
-                  </th>
                   <th className="px-3 py-2 text-right font-semibold">الحالة</th>
                   <th className="px-3 py-2" />
                 </tr>
@@ -859,25 +844,6 @@ export default function SmartAssetMatcher({ pendingCount, onVerified }: Props) {
                         >
                           {confidenceLabel(row.match?.confidence ?? null)}
                         </span>
-                      </td>
-                      <td className="px-3 py-2">
-                        <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                          <input
-                            type="checkbox"
-                            checked={row.autoCutout}
-                            disabled={
-                              row.status === "saved" ||
-                              row.status === "committing"
-                            }
-                            onChange={(event) =>
-                              patchRow(row.key, {
-                                autoCutout: event.target.checked,
-                              })
-                            }
-                            className="h-4 w-4"
-                          />
-                          BRIA RMBG
-                        </label>
                       </td>
                       <td className="max-w-[220px] px-3 py-2 text-xs">
                         {row.status === "saved" ? (

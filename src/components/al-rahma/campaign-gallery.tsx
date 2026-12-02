@@ -34,6 +34,7 @@ type ArtDirectionMeta = {
   compositeFallbackReason?: string | null;
   compositeAttempts?: CompositeAttempt[];
   conditioningCanvas?: boolean;
+  productIntegrity?: { verified?: boolean; sourceSha256?: string | null };
 };
 
 type CampaignCreative = ExportCreative & {
@@ -63,6 +64,7 @@ type CampaignCreative = ExportCreative & {
   composite_attempts?: CompositeAttempt[];
   composite_diagnostics?: string[];
   artDirection?: ArtDirectionMeta | null;
+  productIntegrity?: { verified?: boolean; sourceSha256?: string | null } | null;
 };
 
 type Campaign = {
@@ -83,7 +85,6 @@ type PlanSlot = {
   product_name_arabic: string;
   brand_arabic: string;
   brand_slug?: string;
-  image_url: string;
   variantIndex: 1 | 2;
 };
 
@@ -168,6 +169,17 @@ function creativeSvgMarkup(creative: CampaignCreative): string | null {
   return getCreativeSvg(creative);
 }
 
+function creativeReadyForExport(creative: CampaignCreative): boolean {
+  const qualityPassed = creative.quality_status
+    ? creative.quality_status === "passed"
+    : Boolean(creative.success);
+  const integrityVerified =
+    creative.productIntegrity?.verified ??
+    creativeArtMeta(creative)?.productIntegrity?.verified ??
+    (creative.quality_status === "passed");
+  return qualityPassed && integrityVerified;
+}
+
 function campaignsUrl(): string {
   return `/api/db/campaigns?limit=10&v=phase18&t=${Date.now()}`;
 }
@@ -196,99 +208,6 @@ function groupByProduct(creatives: CampaignCreative[]) {
     );
   }
   return Array.from(groups.entries());
-}
-
-async function loadImageElement(src: string): Promise<HTMLImageElement> {
-  return await new Promise<HTMLImageElement>((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.decoding = "async";
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("failed to load image"));
-    img.src = src;
-  });
-}
-
-/**
- * Build a 768x1344 (9:16) conditioning canvas for reference-conditioned img2img:
- * neutral studio backdrop with the BRIA cutout placed centered-bottom in the
- * hero area, leaving the upper ~35% open for headline and bottom ~12% for the
- * contact bar. The model paints the outdoor/editorial environment around the
- * authentic bottle while the prompt enforces label/geometry preservation.
- */
-function shouldUseProxy(imageUrl: string): boolean {
-  if (typeof imageUrl !== "string") return false;
-  try {
-    const url = new URL(imageUrl);
-    // Use proxy for external hosts that may block CORS (penduline.com, cdn.parfoom.com, etc.)
-    const blockedHosts = ["penduline.com", "cdn.parfoom.com"];
-    return blockedHosts.some((h) => url.hostname.endsWith(h));
-  } catch {
-    return false;
-  }
-}
-
-async function buildConditioningCanvas(
-  sourceImageUrl: string,
-  cutoutDataUrl?: string | null,
-): Promise<string | null> {
-  if (typeof document === "undefined") return null;
-  try {
-    const cutout =
-      cutoutDataUrl ||
-      await (async () => {
-        try {
-          const effectiveUrl = shouldUseProxy(sourceImageUrl)
-            ? `/api/ai/proxy-image?url=${encodeURIComponent(sourceImageUrl)}`
-            : sourceImageUrl;
-          const res = await fetch("/api/ai/remove-bg", {
-            method: "POST",
-            headers: adminWriteHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
-            body: JSON.stringify({ imageUrl: effectiveUrl }),
-          });
-          const body = (await res.json()) as { success?: boolean; cutout?: string };
-          return body.success && typeof body.cutout === "string" ? body.cutout : null;
-        } catch {
-          return null;
-        }
-      })();
-
-    const img = await loadImageElement(cutout || sourceImageUrl);
-    const W = 768;
-    const H = 1344;
-    const canvas = document.createElement("canvas");
-    canvas.width = W;
-    canvas.height = H;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-
-    // Neutral studio background (prompt-guided outdoor scene remains the fallback path).
-    const bg = ctx.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, "#f8fafc");
-    bg.addColorStop(0.55, "#ffffff");
-    bg.addColorStop(1, "#eef2f7");
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, W, H);
-
-    // Soft grounding ellipse in lower hero zone.
-    ctx.fillStyle = "rgba(148,163,184,0.22)";
-    ctx.beginPath();
-    ctx.ellipse(W / 2, Math.round(H * 0.82), Math.round(W * 0.28), Math.round(H * 0.03), 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Place cutout centered-bottom: occupy ~58% of height, bottom near 86%.
-    const targetH = Math.round(H * 0.58);
-    const scale = targetH / Math.max(1, img.naturalHeight || img.height || 1);
-    const drawW = Math.round((img.naturalWidth || img.width || 1) * scale);
-    const drawH = targetH;
-    const dx = Math.round((W - drawW) / 2);
-    const dy = Math.round(H * 0.86 - drawH);
-    ctx.drawImage(img, dx, dy, drawW, drawH);
-
-    return canvas.toDataURL("image/png");
-  } catch {
-    return null;
-  }
 }
 
 function CreativeCard({
@@ -337,7 +256,7 @@ function CreativeCard({
   }, [creative.id, svg]);
 
   async function handleDownload() {
-    if (!svg) return;
+    if (!svg || !creativeReadyForExport(creative)) return;
     setDownloading(true);
     try {
       await downloadCreativePng(creative);
@@ -497,7 +416,7 @@ function CreativeCard({
         <button
           type="button"
           onClick={() => void handleDownload()}
-          disabled={downloading || !svg}
+          disabled={downloading || !svg || !creativeReadyForExport(creative)}
           className="w-full rounded-lg bg-emerald-600 px-4 py-3 text-sm font-extrabold text-white shadow-sm transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {downloading ? "جارٍ تجهيز التحميل..." : "تحميل الصورة كاملة (PNG)"}
@@ -570,7 +489,6 @@ export default function CampaignGallery() {
   async function runSingleSlot(
     slot: PlanSlot,
     campaignId: string,
-    conditioningImage: string | null,
   ): Promise<CampaignCreative> {
     const response = await fetch("/api/db/campaigns/run", {
       method: "POST",
@@ -582,7 +500,6 @@ export default function CampaignGallery() {
         campaignId,
         productId: slot.productId,
         variantIndex: slot.variantIndex,
-        ...(conditioningImage ? { conditioningImage } : {}),
       }),
       cache: "no-store",
     });
@@ -660,24 +577,15 @@ export default function CampaignGallery() {
       ]);
 
       const failures: SlotFailure[] = [];
-      const conditioningCache = new Map<string, string | null>();
-
       for (let i = 0; i < slots.length; i++) {
         const slot = slots[i];
         setProgress(`جاري تصميم الإعلان ${i + 1} من ${total}…`);
-
-        // Build conditioning canvas (768x1344, BRIA cutout at center-bottom) once per product.
-        let conditioning: string | null = conditioningCache.get(slot.productId) ?? null;
-        if (!conditioningCache.has(slot.productId)) {
-          conditioning = await buildConditioningCanvas(slot.image_url);
-          conditioningCache.set(slot.productId, conditioning);
-        }
 
         let creative: CampaignCreative | null = null;
         let lastErr = "";
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            creative = await runSingleSlot(slot, campaignId, conditioning);
+            creative = await runSingleSlot(slot, campaignId);
             break;
           } catch (e) {
             lastErr = e instanceof Error ? e.message : "فشل غير معروف";
@@ -732,12 +640,17 @@ export default function CampaignGallery() {
   }
 
   async function handleDownloadZip(campaign: Campaign) {
+    const readyCreatives = campaign.creatives.filter(creativeReadyForExport);
+    if (readyCreatives.length === 0) {
+      setError("لا توجد إعلانات اجتازت فحص سلامة صورة المنتج بعد.");
+      return;
+    }
     const key = `zip-${campaign.id}`;
     setDownloadingZip(key);
     setError("");
     try {
       await downloadCreativesZip(
-        campaign.creatives,
+        readyCreatives,
         `campaign-${campaign.campaign_date || campaign.id}.zip`,
       );
     } catch (err) {
@@ -854,13 +767,13 @@ export default function CampaignGallery() {
                   type="button"
                   onClick={() => void handleDownloadZip(latest)}
                   disabled={
-                    downloadingZip === `zip-${latest.id}` || latest.creatives.length === 0
+                    downloadingZip === `zip-${latest.id}` || !latest.creatives.some(creativeReadyForExport)
                   }
                   className="rounded-lg bg-slate-900 px-5 py-3 text-sm font-extrabold text-white transition hover:bg-slate-800 disabled:opacity-50"
                 >
                   {downloadingZip === `zip-${latest.id}`
                     ? "جارٍ تجهيز ZIP..."
-                    : `تحميل الكل (ZIP) — ${latest.creatives.length} إعلان`}
+                    : `تحميل المعتمد (ZIP) — ${latest.creatives.filter(creativeReadyForExport).length} إعلان`}
                 </button>
               </div>
 
@@ -934,11 +847,11 @@ export default function CampaignGallery() {
                       onClick={() => void handleDownloadZip(campaign)}
                       disabled={
                         downloadingZip === `zip-${campaign.id}` ||
-                        campaign.creatives.length === 0
+                        !campaign.creatives.some(creativeReadyForExport)
                       }
                       className="font-bold text-emerald-700 underline disabled:opacity-50"
                     >
-                      {downloadingZip === `zip-${campaign.id}` ? "..." : "تحميل الكل (ZIP)"}
+                      {downloadingZip === `zip-${campaign.id}` ? "..." : "تحميل المعتمد (ZIP)"}
                     </button>
                   </li>
                 ))}

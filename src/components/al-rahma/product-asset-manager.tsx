@@ -64,7 +64,6 @@ type RowStatus = "idle" | "uploading" | "saved" | "error";
 
 type RowState = {
   prepared: PreparedImage | null;
-  autoCutout: boolean;
   status: RowStatus;
   message: string;
 };
@@ -81,13 +80,12 @@ type BulkRow = {
   message: string;
 };
 
-const MAX_EDGE = 1400;
+const MAX_EDGE = 1600;
 const INITIAL_VISIBLE = 12;
 const MAX_BULK_FILES = 15;
 
 const EMPTY_ROW: RowState = {
   prepared: null,
-  autoCutout: true,
   status: "idle",
   message: "",
 };
@@ -126,18 +124,15 @@ async function prepareImage(file: File): Promise<PreparedImage> {
   const context = canvas.getContext("2d");
   if (!context) throw new Error("المتصفح لا يدعم معالجة الصور.");
 
-  const keepPng = file.type === "image/png" && file.size <= 1_200_000;
-  if (!keepPng) {
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, canvas.width, canvas.height);
-  }
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
   context.imageSmoothingQuality = "high";
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
-  const mime = keepPng ? "image/png" : "image/jpeg";
+  const mime = "image/jpeg";
   let quality = 0.84;
   let preview = canvas.toDataURL(mime, quality);
-  if (!keepPng && preview.length > 900_000) {
+  if (preview.length > 900_000) {
     quality = 0.7;
     preview = canvas.toDataURL(mime, quality);
   }
@@ -150,7 +145,7 @@ async function prepareImage(file: File): Promise<PreparedImage> {
     );
   });
 
-  const extension = mime === "image/png" ? "png" : "jpg";
+  const extension = "jpg";
   const baseName = file.name.replace(/\.[^.]+$/, "") || "packshot";
   return { blob, preview, name: `${baseName}.${extension}` };
 }
@@ -200,13 +195,11 @@ const STATUS_LABELS: Record<RowStatus, string> = {
 async function postAsset(
   productId: string,
   prepared: PreparedImage,
-  autoCutout: boolean,
   sourceUrl: string,
 ): Promise<{ body: UploadResponse; previewMode: boolean }> {
   const form = new FormData();
   form.append("productId", productId);
   form.append("imageFile", prepared.blob, prepared.name);
-  form.append("autoCutout", autoCutout ? "true" : "false");
   if (sourceUrl) form.append("sourceUrl", sourceUrl);
 
   const response = await fetch("/api/assets/upload", {
@@ -409,7 +402,6 @@ export default function ProductAssetManager({ pendingCount, onVerified }: Props)
       const { body, previewMode } = await postAsset(
         product.id,
         row.prepared,
-        row.autoCutout,
         trimmedSource,
       );
       const cutoutNote = body.cutout?.applied
@@ -554,7 +546,6 @@ export default function ProductAssetManager({ pendingCount, onVerified }: Props)
         const { body, previewMode } = await postAsset(
           row.productId,
           row.prepared!,
-          true,
           trimmedSource,
         );
         saved += 1;
@@ -992,19 +983,6 @@ export default function ProductAssetManager({ pendingCount, onVerified }: Props)
                             void handleSingleFile(event, product.id)
                           }
                         />
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                        <input
-                          type="checkbox"
-                          checked={row.autoCutout}
-                          onChange={(event) =>
-                            updateRow(product.id, {
-                              autoCutout: event.target.checked,
-                            })
-                          }
-                          className="h-4 w-4"
-                        />
-                        قص الخلفية تلقائياً
                       </label>
                       <button
                         type="button"

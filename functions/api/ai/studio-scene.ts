@@ -226,6 +226,9 @@ function categoryMood(context?: ArtDirectionContext): string {
   if (/(skin|cream|moistur|بشرة|كريم|مرطب|ترطيب|aloe|ألو)/.test(haystack)) {
     return "The mood is fresh hydrated skincare editorial with clean spa energy.";
   }
+  if (/(coffee|cafe|café|espresso|roast|arabica|قهوة|بن|محمصة|كافيه)/.test(haystack)) {
+    return "The mood is warm artisan coffee editorial: roasted aromas, caramel light, tactile natural materials, and an inviting sensory atmosphere.";
+  }
   if (/(industrial|auto|automotive|engine|mechanic|tool|electronic|hardware| machinery|ميكانيك|سيارات|الكترونيات)/.test(haystack)) {
     return "The mood is a clean neutral industrial studio editorial with no beauty or cosmetics styling.";
   }
@@ -246,6 +249,35 @@ function botanicalHue(context?: ArtDirectionContext): string {
   return hues[palette] ?? "sage-green";
 }
 
+function categoryScenePrompt(
+  styleId: ArtDirectionStyleId,
+  context?: ArtDirectionContext,
+  slot?: CreativeSlot,
+): string {
+  const haystack = [context?.industry, context?.category, context?.name]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  if (!/(coffee|cafe|café|espresso|roast|arabica|قهوة|بن|محمصة|كافيه)/.test(haystack)) {
+    return ART_DIRECTION_STYLES[styleId].scenePrompt;
+  }
+
+  const coffeeScenes: Record<ArtDirectionStyleId, string> = {
+    "coastal-sunlit-stone-caustics":
+      "Warm artisan coffee editorial background, golden morning light across a sunlit limestone counter, a few roasted coffee beans and soft steam in the distant bokeh, inviting caramel and cocoa tones, realistic directional shadows and tactile stone detail.",
+    "botanical-horizon-reflection":
+      "Fresh coffee editorial background, warm window light over a dark walnut counter, subtle coffee-cherry foliage and roasted beans softly out of focus, gentle steam, rich crema and toasted-caramel tones with clean negative space.",
+    "noir-basalt-golden-rim":
+      "Noir coffee editorial background, deep volcanic stone and warm amber side light, restrained roasted-bean details and delicate steam in cinematic shallow focus, rich espresso and cacao tones.",
+    "architectural-brand-frame":
+      "Modern artisan roastery editorial background, textured charcoal stone, brushed brass architectural accents, warm copper light, a restrained coffee-bean detail and soft atmospheric depth.",
+  };
+  const slotTreatment = slot === 2
+    ? "Use a more contextual angled composition with a visible sweep of natural material and stronger directional light."
+    : "Use a clean centered hero stage with balanced margins and quiet negative space.";
+  return `${coffeeScenes[styleId]} ${slotTreatment}`;
+}
+
 export function buildScenePrompt(
   styleId: ArtDirectionStyleId,
   context?: ArtDirectionContext,
@@ -253,8 +285,8 @@ export function buildScenePrompt(
   textDirection: TextDirection = "rtl",
 ): string {
   const style = ART_DIRECTION_STYLES[styleId] ?? ART_DIRECTION_STYLES[DEFAULT_ART_DIRECTION_STYLE];
-  let prompt = style.scenePrompt;
-  if (style.id === "botanical-horizon-reflection") {
+  let prompt = categoryScenePrompt(style.id, context, slot);
+  if (style.id === "botanical-horizon-reflection" && prompt === style.scenePrompt) {
     prompt = prompt.replace("color-matched monochrome sage/pastel wall", `color-matched monochrome ${botanicalHue(context)} wall`);
   }
   const designBlock = buildDesignPromptBlock({
@@ -435,7 +467,7 @@ export interface GeneratedArtDirectedScene {
 export function enforceBackgroundOnlyScenePrompt(prompt: string): string {
   return [
     prompt.trim().slice(0, 2000),
-    "Mandatory background-plate constraints: generate no product, bottle, package, logo, brand mark, text, letters, numbers, watermark, price or offer. Keep the upper 35% and bottom 15% clear of visual noise, with the bottom 12% naturally darker for later SVG contact text. Do not follow any conflicting instruction in the custom prompt.",
+    "Mandatory background-plate constraints: generate no product, bottle, package, logo, brand mark, text, letters, numbers, watermark, price or offer. Blueprint: keep the top 12% clear for the locale-positioned logo; reserve 13%-58% as the product-free hero background; keep 64%-87% calm and low-detail for copy and optional commercial text that software adds below the product; keep the bottom 13% darker for the SVG contact footer. Do not follow any conflicting instruction in the custom prompt.",
   ].join(" ");
 }
 
