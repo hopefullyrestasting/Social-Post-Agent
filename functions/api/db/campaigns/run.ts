@@ -12,8 +12,8 @@ import {
 import { creativeSlotRecipe } from "../../../../src/lib/al-rahma/design-library";
 import { parseProductVisualBrief } from "../../../../src/lib/al-rahma/product-visual-brief";
 import { pickMarketingText } from "../../../../src/lib/al-rahma/strict-design-rules";
-import { removePackshotBackgroundServer } from "../../ai/remove-bg";
-import { compositeProductScene } from "../../ai/product-composite";
+import { resolveHeroImage } from "../../ai/resolve-product-image";
+import { compositeProductScene, type ProductCompositeOutcome } from "../../ai/product-composite";
 import {
   generateBackgroundWithNanoBananaDetailed,
   type NanoBananaStageProvider,
@@ -58,6 +58,9 @@ interface Env {
     run: (model: string, input: Record<string, unknown>) => Promise<unknown>;
   };
   REMOVE_BG_API_KEY?: string;
+  TAVILY_API_KEY?: string;
+  HERO_RESOLVE?: string;
+  ALLOW_GENERATIVE_PRODUCT?: string;
   GEMINI_API_KEY?: string;
   HF_TOKEN?: string;
   HF_COMPOSITE_MODEL?: string;
@@ -76,6 +79,8 @@ interface EligibleProductRow {
   image_url: string;
   image_source: string | null;
   brand_arabic: string;
+  brand_english: string | null;
+  official_website: string | null;
   brand_slug: string;
 }
 
@@ -366,7 +371,8 @@ async function loadResearch(env: Env, productId: string) {
 const ELIGIBLE_PRODUCT_COLUMNS = `p.id, p.name_arabic, p.name_english, p.category,
        p.verification_status, p.warehouse_stock_status, p.last_advertised_at,
        p.description, p.price, pa.image_url, pa.source_url AS image_source,
-       b.name_arabic AS brand_arabic, b.slug AS brand_slug`;
+       b.name_arabic AS brand_arabic, b.name_english AS brand_english,
+       b.official_website, b.slug AS brand_slug`;
 
 const VERIFIED_ASSET_JOIN = `JOIN brands b ON b.id = p.brand_id
      JOIN product_assets pa
@@ -526,14 +532,11 @@ async function generateSlotCreative(
     loadResearch(env, product.id),
   ]);
 
-  let cutoutImage: string | null = null;
-  try {
-    cutoutImage = await removePackshotBackgroundServer(env, product.image_url);
-  } catch (error) {
-    console.error("Server-side packshot cutout failed, using original image.", error);
-  }
-  const cutoutApplied = Boolean(cutoutImage);
-  const productImageUrl = cutoutImage ?? product.image_url;
+  // Hero image: cached or official packshot, else BRIA cutout, else the upload.
+  // The path taken is always recorded; the product pixels are never generated.
+  const hero = await resolveHeroImage(env, product);
+  const cutoutApplied = hero.cutoutApplied;
+  const productImageUrl = hero.imageUrl;
   const productLabel = pickMarketingText([product.name_arabic], "منتج موثّق");
   const productBrandLabel = pickMarketingText(
     [product.brand_arabic],
@@ -577,11 +580,23 @@ async function generateSlotCreative(
   // the environment around the real bottle; fall back to the authentic photo.
   const compositeReference = conditioningImage?.trim() || product.image_url;
 
-  const composite = await compositeProductScene(env, compositeReference, sceneContext, {
-    styleId: targetStyle,
-    slot: designSlot,
-    textDirection: sceneDirection,
-  });
+  // Generative product compositing repaints the product, so it is off unless
+  // ALLOW_GENERATIVE_PRODUCT is "on". When off, the real photo is used as-is.
+  const composite: ProductCompositeOutcome =
+    env.ALLOW_GENERATIVE_PRODUCT === "on"
+      ? await compositeProductScene(env, compositeReference, sceneContext, {
+          styleId: targetStyle,
+          slot: designSlot,
+          textDirection: sceneDirection,
+        })
+      : {
+          image: null,
+          provider: "unavailable",
+          usedReference: false,
+          containsProduct: false,
+          aiComposite: false,
+          fallbackReason: "generative product compositing is off",
+        };
 
   let stageProvider: NanoBananaStageProvider = "studio-fallback";
   let stageModel: string | undefined;
@@ -695,6 +710,10 @@ async function generateSlotCreative(
     engine: aiEngine,
     ...(aiEngineModel ? { model: aiEngineModel } : {}),
     cutoutApplied,
+    heroPath: hero.path,
+    heroSourceUrl: hero.sourceUrl,
+    heroGenerative: hero.generative,
+    heroAttempts: hero.attempts.slice(0, 20),
     stagedProduct: aiComposite,
     backgroundOnly: !aiComposite,
     aiComposite,
@@ -752,6 +771,8 @@ async function generateSlotCreative(
     ai_engine: aiEngine,
     ai_engine_model: aiEngineModel,
     cutout_applied: cutoutApplied,
+    hero_path: hero.path,
+    hero_source_url: hero.sourceUrl,
     ai_composite: aiComposite,
     contains_product: aiComposite,
     used_reference: aiComposite && composite.usedReference,
