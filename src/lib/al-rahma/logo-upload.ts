@@ -70,6 +70,47 @@ function canvasBlob(canvas: HTMLCanvasElement, type: string, quality?: number): 
   });
 }
 
+/** Product photos stay under the embedded storage budget (about 520 KB decoded). */
+export const PRODUCT_PHOTO_TARGET_BYTES = 420_000;
+
+/**
+ * Shrinks a phone photo in the browser so it fits the embedded storage budget.
+ * Files already under the budget pass through unchanged.
+ */
+export async function prepareProductPhoto(file: File): Promise<File> {
+  if (file.size <= PRODUCT_PHOTO_TARGET_BYTES) return file;
+  const image = await loadImage(file);
+  const width = image.naturalWidth || image.width || 1200;
+  const height = image.naturalHeight || image.height || 1200;
+  for (const attempt of [
+    { edge: 1400, quality: 0.82 },
+    { edge: 1200, quality: 0.74 },
+    { edge: 1000, quality: 0.66 },
+    { edge: 800, quality: 0.6 },
+  ] as const) {
+    const scale = Math.min(1, attempt.edge / Math.max(width, height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) return file;
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    let blob: Blob;
+    try {
+      blob = await canvasBlob(canvas, "image/jpeg", attempt.quality);
+    } catch {
+      continue;
+    }
+    if (blob.size <= PRODUCT_PHOTO_TARGET_BYTES) {
+      const stem = file.name.replace(/\.[^.]+$/, "") || "photo";
+      return new File([blob], `${stem}.jpg`, { type: "image/jpeg" });
+    }
+  }
+  return file;
+}
+
 /**
  * Returns a file that the existing upload endpoint can store and brand-lock can
  * reference. Raster files under the budget are passed through unchanged.

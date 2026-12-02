@@ -117,7 +117,11 @@ export function buildStudioSalesLine(input: {
   detectedType?: string | null;
   tenantIndustry?: string | null;
   fileName?: string | null;
+  /** Tenant locale, for example "en" or "ar-EG". Defaults to Arabic. */
+  locale?: string | null;
 }): string {
+  const english = Boolean(input.locale && !/^ar([-_]|$)/i.test(input.locale.trim()));
+  const generic = english ? "Carefully chosen for you" : "منتج مختار بعناية لك";
   const fileStem = (input.fileName ?? "")
     .replace(/\.[^.]+$/, "")
     .replace(/[_-]+/g, " ")
@@ -131,10 +135,10 @@ export function buildStudioSalesLine(input: {
   ]
     .map((item) => cleanMarketingText(collapse(item ?? ""), ""))
     .find((item) => item.length > 0);
-  if (!source) return "منتج مختار بعناية لك";
+  if (!source) return generic;
   const category = source.split(/\s+/).slice(0, 3).join(" ");
-  const candidate = `جودة ${category} مميزة لك`;
-  return sanitizeSalesLine(candidate) || "منتج مختار بعناية لك";
+  const candidate = english ? `Quality ${category} for you` : `جودة ${category} مميزة لك`;
+  return sanitizeSalesLine(candidate) || generic;
 }
 
 /** Explicit offer metadata may contain a price, but no medical/urgency claims. */

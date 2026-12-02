@@ -129,6 +129,8 @@ function clean(items: string[] | undefined): string[] {
 }
 
 function isArabicLocale(brand: BrandConfig): boolean {
+  const locale = (brand.locale || "").trim().toLowerCase();
+  if (locale) return locale === "ar" || locale.startsWith("ar-") || locale.startsWith("ar_");
   const brandName = (brand.brandName || "").trim();
   return /[\u0600-\u06FF]/.test(brandName);
 }
@@ -153,16 +155,10 @@ function clampWords(text: string, min: number, max: number, isArLocale: boolean)
   if (words.length > max) return words.slice(0, max).join(" ");
   if (words.length >= min) return words.join(" ");
 
-  // Pad deterministically with generic commercial words when too short.
-  const fillers = isArLocale ? ["من", "مخزن", "منتج", "بجودة", "مميزة", "لك", "الآن", "متاح"] : ["from", "store", "product", "quality", "premium", "for", "now", "available"];
-  const result = [...words];
-  for (const filler of fillers) {
-    if (result.length >= min) break;
-    if (!result.includes(filler)) result.push(filler);
-  }
-  // If still short (unlikely), repeat safe generic tail
-  while (result.length < min) result.push(isArLocale ? "الآن" : "now");
-  return result.slice(0, max).join(" ");
+  // Short but real copy beats padded filler words ("... from", "... now").
+  void min;
+  void isArLocale;
+  return words.join(" ");
 }
 
 function categoryLabel(

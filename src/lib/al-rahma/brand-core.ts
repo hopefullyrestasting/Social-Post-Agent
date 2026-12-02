@@ -120,6 +120,10 @@ export interface BrandConfig {
   contact: BrandContact;
   commercial: BrandCommercialConfig;
   hashtags: string[];
+  /** Tenant copy locale (for example "ar-EG" or "en"). Unset falls back to script detection. */
+  locale?: string;
+  /** Tenant reading direction. Unset means rtl for Arabic copy, ltr otherwise. */
+  rtl?: boolean;
 }
 
 export const AL_RAHMA_BRAND_CONFIG: BrandConfig = {
@@ -243,6 +247,8 @@ export interface TenantBrandContext {
   currency?: string | null;
   timezone?: string | null;
   hashtags?: string[] | null;
+  locale?: string | null;
+  rtl?: boolean | null;
   palette?: Partial<BrandVisualTheme["primaryColors"]> | null;
 }
 
@@ -325,6 +331,8 @@ export function buildBrandConfigFromTenant(ctx?: TenantBrandSource | null): Bran
     },
     commercial: { ...base.commercial, currencyLabel: currency, timezone },
     hashtags,
+    ...(locked && (source.locale || "").trim() ? { locale: (source.locale || "").trim() } : {}),
+    ...(locked && typeof source.rtl === "boolean" ? { rtl: source.rtl } : {}),
     visual: {
       ...base.visual,
       primaryColors: { ...base.visual.primaryColors, ...palette },

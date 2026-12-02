@@ -149,7 +149,7 @@ export interface StoredAsset {
 
 export type StoreAssetResult =
   | { ok: true; asset: StoredAsset }
-  | { ok: false; status: number; error: string };
+  | { ok: false; status: number; error: string; code?: string };
 
 export interface StoreAssetInput {
   /** Request origin, used to build the public `/api/assets/file` URL. */
@@ -235,8 +235,8 @@ export async function storeProductAsset(
       return {
         ok: false,
         status: 413,
-        error:
-          "الصورة كبيرة على التخزين المدمج (بدون R2). اربط حاوية R2 باسم PRODUCT_ASSETS أو ارفع صورة أصغر.",
+        code: "image_too_large",
+        error: "The image is too large. Upload a smaller photo.",
       };
     }
     imageUrl = embedded;
