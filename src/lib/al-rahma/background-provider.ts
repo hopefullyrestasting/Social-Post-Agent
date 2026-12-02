@@ -254,16 +254,6 @@ function coastalSunlitStone(width: number, height: number): string {
     <rect width="${width}" height="${height}" fill="url(#coastal-sky)" />
     <rect x="0" y="${Math.round(height * 0.55)}" width="${width}" height="${Math.round(height * 0.45)}" fill="url(#coastal-stone)" />
     <rect width="${width}" height="${height}" fill="url(#coastal-sun)" />
-    <g id="coastal-ocean-bokeh" filter="url(#coastal-bokeh)" opacity="0.35">
-      <circle cx="180" cy="420" r="140" fill="#7DD3FC" />
-      <circle cx="920" cy="360" r="160" fill="#BAE6FD" />
-      <circle cx="540" cy="520" r="180" fill="#E0F2FE" />
-    </g>
-    <g id="coastal-caustics" filter="url(#coastal-caustic)" opacity="0.28">
-      <ellipse cx="420" cy="1320" rx="220" ry="70" fill="#FFF3C4" />
-      <ellipse cx="700" cy="1380" rx="260" ry="80" fill="#FFE8A3" />
-      <ellipse cx="560" cy="1500" rx="320" ry="90" fill="#FFF7D6" />
-    </g>
   `.trim();
 }
 
@@ -359,52 +349,6 @@ function simpleDefs(palette: SimplePalette): string {
   `.trim();
 }
 
-function cumulusCloud(cx: number, cy: number, scale: number, opacity: number): string {
-  return `
-    <g transform="translate(${cx} ${cy}) scale(${scale})" filter="url(#simple-cloud-blur)" fill="#FFFFFF" fill-opacity="${opacity}">
-      <ellipse cx="0" cy="4" rx="118" ry="50" />
-      <ellipse cx="-62" cy="18" rx="70" ry="38" fill-opacity="${(opacity * 0.85).toFixed(2)}" />
-      <ellipse cx="58" cy="16" rx="76" ry="40" fill-opacity="${(opacity * 0.85).toFixed(2)}" />
-      <ellipse cx="-26" cy="-30" rx="64" ry="46" fill-opacity="${(opacity * 0.95).toFixed(2)}" />
-      <ellipse cx="34" cy="-24" rx="54" ry="38" fill-opacity="${(opacity * 0.9).toFixed(2)}" />
-      <ellipse cx="2" cy="30" rx="104" ry="24" fill-opacity="${(opacity * 0.6).toFixed(2)}" />
-    </g>
-  `.trim();
-}
-
-function mintLeaf(x: number, y: number, rotate: number, scale: number, opacity: number): string {
-  return `
-    <g transform="translate(${x} ${y}) rotate(${rotate}) scale(${scale})">
-      <path d="M 0 0 C -34 -34, -42 -104, 0 -152 C 42 -104, 34 -34, 0 0 Z" fill="url(#simple-leaf)" fill-opacity="${opacity}" />
-      <path d="M 0 -8 L 0 -138" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2" fill="none" />
-      <path d="M 0 -42 C -16 -58, -22 -74, -24 -92 M 0 -42 C 16 -58, 22 -74, 24 -92 M 0 -82 C -12 -94, -16 -104, -18 -116 M 0 -82 C 12 -94, 16 -104, 18 -116" stroke="#0B1B16" stroke-opacity="0.22" stroke-width="1.6" fill="none" />
-    </g>
-  `.trim();
-}
-
-function botanicalBase(width: number): string {
-  const cx = width / 2;
-  return `
-    <g id="botanical-base">
-      <ellipse cx="${cx}" cy="1258" rx="430" ry="54" fill="#0B1B16" fill-opacity="0.14" filter="url(#simple-leaf-blur)" />
-      ${mintLeaf(cx - 268, 1262, -42, 1.28, 0.9)}
-      ${mintLeaf(cx - 190, 1252, -58, 1.02, 0.8)}
-      ${mintLeaf(cx - 372, 1268, -24, 0.92, 0.78)}
-      ${mintLeaf(cx + 268, 1262, 42, 1.28, 0.9)}
-      ${mintLeaf(cx + 190, 1252, 58, 1.02, 0.8)}
-      ${mintLeaf(cx + 372, 1268, 24, 0.92, 0.78)}
-      ${mintLeaf(cx - 96, 1248, -14, 0.82, 0.86)}
-      ${mintLeaf(cx + 96, 1248, 14, 0.82, 0.86)}
-      ${mintLeaf(cx - 44, 1242, -5, 0.62, 0.9)}
-      ${mintLeaf(cx + 44, 1242, 5, 0.62, 0.9)}
-      <g opacity="0.9">
-        ${mintLeaf(cx - 300, 1336, -118, 0.7, 0.7)}
-        ${mintLeaf(cx + 300, 1336, 118, 0.7, 0.7)}
-      </g>
-    </g>
-  `.trim();
-}
-
 function simpleBotanicalHorizon(
   width: number,
   height: number,
@@ -419,14 +363,11 @@ function simpleBotanicalHorizon(
       ${simpleDefs(palette)}
       <rect x="0" y="0" width="${width}" height="${horizon}" fill="url(#simple-wall)" />
       <rect x="0" y="0" width="${width}" height="${horizon}" fill="url(#simple-sky-glow)" />
-      <g id="cloud-left">${cumulusCloud(185, 492, 0.92, 0.9)}</g>
-      <g id="cloud-right">${cumulusCloud(896, 560, 0.98, 0.86)}</g>
       <rect x="0" y="${horizon}" width="${width}" height="${floorHeight}" fill="url(#simple-floor)" />
       <rect x="0" y="${horizon}" width="${width}" height="${Math.round(floorHeight * 0.6)}" fill="url(#simple-floor-sheen)" />
       <ellipse cx="${width / 2}" cy="${horizon}" rx="660" ry="128" fill="url(#simple-horizon-glow)" />
       <rect id="horizon-line" x="0" y="${horizon - 1}" width="${width}" height="3" fill="#FFFFFF" fill-opacity="0.55" />
       <rect x="0" y="${horizon + 2}" width="${width}" height="10" fill="#FFFFFF" fill-opacity="0.08" />
-      ${botanicalBase(width)}
     </g>
   `.trim();
 }

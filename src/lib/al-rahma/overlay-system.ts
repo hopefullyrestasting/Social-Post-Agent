@@ -339,10 +339,72 @@ function isTransparentCutout(productUrl: string): boolean {
   return false;
 }
 
+/** Width/height of a PNG or JPEG data URI, or null when it cannot be read. */
+function imageAspect(url: string): number | null {
+  const match = /^data:image\/(png|jpe?g);base64,([A-Za-z0-9+/=]+)$/i.exec(url.trim());
+  if (!match) return null;
+  try {
+    const bin = atob(match[2].slice(0, 400000));
+    const byte = (i: number) => bin.charCodeAt(i);
+    let w = 0;
+    let h = 0;
+    if (match[1].toLowerCase() === "png") {
+      w = (byte(16) << 24) | (byte(17) << 16) | (byte(18) << 8) | byte(19);
+      h = (byte(20) << 24) | (byte(21) << 16) | (byte(22) << 8) | byte(23);
+    } else {
+      let i = 2;
+      while (i + 9 < bin.length) {
+        if (byte(i) !== 0xff) { i += 1; continue; }
+        const marker = byte(i + 1);
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          h = (byte(i + 5) << 8) | byte(i + 6);
+          w = (byte(i + 7) << 8) | byte(i + 8);
+          break;
+        }
+        i += 2 + ((byte(i + 2) << 8) | byte(i + 3));
+      }
+    }
+    return w > 0 && h > 0 ? w / h : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Opaque photo: drawn whole, unaltered, inside a rounded card. The card padding
+ * equals its corner radius, so the photo's square corners fit exactly and no
+ * edge is feathered, clipped or masked.
+ */
+function photoPackshot(width: number, productUrl: string, aspect: number, zone: { top: number; bottom: number }): string {
+  const pad = 28;
+  // The card fills the zone between the headline and the footer: up to 82% of
+  // the canvas width, vertically centred, photo fitted inside by aspect ratio.
+  const maxW = Math.round(width * 0.82) - 2 * pad;
+  const maxH = zone.bottom - zone.top - 2 * pad;
+  const w = Math.round(aspect > maxW / maxH ? maxW : maxH * aspect);
+  const h = Math.round(aspect > maxW / maxH ? maxW / aspect : maxH);
+  const cardW = w + 2 * pad;
+  const cardH = h + 2 * pad;
+  const cardX = Math.round((width - cardW) / 2);
+  const cardY = Math.round((zone.top + zone.bottom - cardH) / 2);
+  const floorY = cardY + cardH;
+  return `
+    <g id="packshot-hero" data-packshot-hero="true" data-layout="packshot-hero" data-blend="photo-card" data-metallic="true"><g id="product-packshot-hero"></g>
+      <ellipse id="metallic-contact-shadow" cx="${width / 2}" cy="${floorY + 6}" rx="${Math.round(cardW * 0.5)}" ry="26" fill="url(#metallic-contact-shadow-gradient)" />
+      <g id="photo-card" filter="url(#soft-drop)">
+        <rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="${pad}" fill="#FFFFFF" />
+      </g>
+      <g id="packshot" data-packshot="true">
+        <image data-packshot="true" data-blend="photo-card" href="${escapeXml(productUrl)}" x="${cardX + pad}" y="${cardY + pad}" width="${w}" height="${h}" preserveAspectRatio="none" />
+      </g>
+    </g>
+  `;
+}
+
 function heroPackshot(
   width: number,
   productUrl: string | null | undefined,
-  options?: { staged?: boolean },
+  options?: { staged?: boolean; photoZone?: { top: number; bottom: number } },
 ): string {
   if (options?.staged) {
     return "";
@@ -366,6 +428,8 @@ function heroPackshot(
   }
 
   const cutout = isTransparentCutout(productUrl);
+  const aspect = cutout ? null : imageAspect(productUrl);
+  if (aspect) return photoPackshot(width, productUrl, aspect, options?.photoZone ?? { top: 370, bottom: 1690 });
   // Never use mix-blend-mode:multiply: it erodes white/light labels and mutes
   // authentic packaging colors on dark or colored AI scenes. Render the product
   // at 100% vibrancy; prefer clean alpha cutouts (BRIA RMBG) for true separation.
@@ -528,9 +592,11 @@ export class OverlaySystem {
     const badgeHeight = promotion ? 120 : offerText ? 132 : 96;
     const textHalfWidth = Math.max(1, (badgeWidth - 80) / 2);
     const badgeTextY = commercialBadgeYForSize(width, height);
+    // Photo card zone: under the headline, above the footer (or the price badge).
+    const photoBottom = hasCommercialBadge ? badgeTextY - 20 : 1690;
     const productZone = stagedContainsProduct
       ? zones.productZone
-      : { x: 190, y: 380, width: 700, height: 860 };
+      : { x: 95, y: 370, width: 890, height: photoBottom - 370 };
     const priceZone = hasCommercialBadge
       ? {
           x: direction === "ltr" ? badgeX + 28 : width / 2 + 12,
@@ -594,7 +660,7 @@ export class OverlaySystem {
         ${shouldShowLogo ? floatingEmblem(brandLogoUrl) : ""}
         ${shouldShowLogo ? '<g id="top-header-pill" data-layout="floating-emblem-compat"></g>' : ""}
         ${dualToneHeadline(width, height, headline, benefit, headlineLines, brand, designSlot, direction)}
-        ${heroPackshot(width, productUrl, { staged: Boolean(stagedImageUrl) })}
+        ${heroPackshot(width, productUrl, { staged: Boolean(stagedImageUrl), photoZone: { top: 370, bottom: photoBottom } })}
         ${promotion
           ? promoBadge(width, commercialBadgeYForSize(width, height), promotion, brand, direction)
           : priceText || offerText

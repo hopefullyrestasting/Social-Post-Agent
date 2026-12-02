@@ -388,8 +388,7 @@ assert.equal(simpleScene.template, "simple-botanical-horizon");
 assert.ok(simpleScene.markup.includes('id="simple-botanical-horizon"'));
 assert.ok(simpleScene.markup.includes('data-horizon-y="1240"'));
 assert.ok(simpleScene.markup.includes('id="horizon-line"'));
-assert.ok(simpleScene.markup.includes('id="cloud-left"') && simpleScene.markup.includes('id="cloud-right"'));
-assert.ok(simpleScene.markup.includes('id="botanical-base"'));
+assert.ok(!simpleScene.markup.includes('id="cloud-left"') && !simpleScene.markup.includes('id="botanical-base"'), "no decorative clouds or leaves");
 assert.ok(simpleScene.markup.includes('data-palette="fresh-sage"'));
 assert.equal(/id="[^"]*podium[^"]*"/.test(simpleScene.markup), false, "Simple scene must never render a podium.");
 
