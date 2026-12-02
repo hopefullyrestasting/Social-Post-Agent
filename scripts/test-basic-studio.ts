@@ -423,6 +423,7 @@ function testOutputSanitizer() {
     brand: englishBrand,
     width: 1080,
     height: 1920,
+    textDirection: "ltr",
     headline: "  Fresh   choices for every day  ",
     headlineLines: { line1: "  Fresh choices  ", line2: "نص عربي", line3: "A balanced everyday option" },
     benefitLine: "Fresh choices for every day",
@@ -592,10 +593,10 @@ function testDesignLibraryContract() {
 
   const rtlAnchors = commercialBadgeAnchors(660, "rtl");
   const ltrAnchors = commercialBadgeAnchors(660, "ltr");
-  assert.equal(rtlAnchors.priceAnchor, "end");
-  assert.equal(rtlAnchors.offerAnchor, "start");
-  assert.equal(ltrAnchors.priceAnchor, "start");
-  assert.equal(ltrAnchors.offerAnchor, "end");
+  assert.equal(rtlAnchors.priceAnchor, "middle");
+  assert.equal(rtlAnchors.offerAnchor, "middle");
+  assert.equal(ltrAnchors.priceAnchor, "middle");
+  assert.equal(ltrAnchors.offerAnchor, "middle");
 
   const prompt1 = buildDesignPromptBlock({ slot: 1, textDirection: "ltr" });
   const prompt2 = buildDesignPromptBlock({ slot: 2, textDirection: "rtl" });
@@ -689,13 +690,31 @@ function testDesignLibraryContract() {
     headline: product.title,
     designSlot: 2,
     textDirection: "ltr",
-    priceText: "120 ج.م",
-    offerText: "عرض المنتج",
+    priceText: "120 EGP",
+    offerText: "20% off",
   });
   assert.match(ltrOverlay, /<svg[^>]*dir="ltr"/);
   assert.match(ltrOverlay, /id="operator-offer-badge"[^>]*data-text-direction="ltr"/);
-  assert.match(ltrOverlay, /text-anchor="start" direction="ltr"[^>]*>120 ج\.م</);
-  assert.match(ltrOverlay, /data-design-slot="2"/);
+  assert.match(ltrOverlay, /id="operator-price"[^>]*text-anchor="middle"[^>]*direction="ltr"/);
+  assert.match(ltrOverlay, /id="operator-offer"[^>]*text-anchor="middle"[^>]*direction="ltr"/);
+
+  for (const direction of ["ltr", "rtl"] as const) {
+    const bounded = OverlaySystem.generateOverlaySvg({
+      headline: direction === "ltr" ? "Product Home & Decor" : "منتجات منزلية مختارة",
+      designSlot: 1,
+      textDirection: direction,
+      priceText: "199 EGP",
+      offerText: direction === "ltr" ? "20% off this week" : "خصم 15%",
+    });
+    const priceMatch = bounded.match(/id="operator-price"[^>]*\sx="([0-9.]+)"/);
+    const offerMatch = bounded.match(/id="operator-offer"[^>]*\sx="([0-9.]+)"/);
+    assert.ok(priceMatch, `${direction} price text has an x coordinate`);
+    assert.ok(offerMatch, `${direction} offer text has an x coordinate`);
+    const priceX = Number(priceMatch[1]);
+    const offerX = Number(offerMatch[1]);
+    assert.ok(priceX >= 0 && priceX <= 1080, `${direction} price is inside the 1080px canvas`);
+    assert.ok(offerX >= 0 && offerX <= 1080, `${direction} offer is inside the 1080px canvas`);
+  }
   assert.match(ltrOverlay, /direction="ltr" unicode-bidi="plaintext"/);
 }
 

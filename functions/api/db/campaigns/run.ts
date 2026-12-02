@@ -127,6 +127,7 @@ const basicSchema = z
   .object({
     mode: z.literal("basic"),
     count: z.number().int().min(1).max(100).optional(),
+    language: z.enum(["ar", "en", "fr", "de", "zh", "ms"]).optional(),
     productIds: z
       .array(z.string().trim().min(1).max(100))
       .min(1)
@@ -155,7 +156,7 @@ const singleSchema = z
   .strict();
 
 type RequestMode =
-  | { mode: "basic"; count: number; productIds?: string[] }
+  | { mode: "basic"; count: number; productIds?: string[]; language?: "ar" | "en" | "fr" | "de" | "zh" | "ms" }
   | { mode: "batch"; limit: number }
   | { mode: "plan"; limit: number }
   | { mode: "single"; campaignId?: string; productId: string; variantIndex: 1 | 2 };
@@ -167,6 +168,7 @@ function parseRequest(payload: unknown): RequestMode | null {
       mode: "basic",
       count: basic.data.count ?? 5,
       productIds: basic.data.productIds,
+      language: basic.data.language,
     };
   }
 
@@ -507,6 +509,7 @@ async function generateSlotCreative(
     salesLine?: string | null;
     price?: number | null;
     offerText?: string | null;
+    language?: "ar" | "en" | "fr" | "de" | "zh" | "ms";
   },
 ): Promise<{ creative: Record<string, unknown>; selectedId: string; stageProvider: NanoBananaStageProvider }> {
   const {
@@ -519,6 +522,7 @@ async function generateSlotCreative(
     salesLine,
     price,
     offerText,
+    language,
   } = opts;
   const seedBase = Array.from(product.id).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
   const [style1, style2] = variantStylePair(product.id);
@@ -589,6 +593,8 @@ async function generateSlotCreative(
   const targetStyle = styles[variantIndex - 1];
   const designSlot: 1 | 2 = variantIndex;
   const designRecipe = creativeSlotRecipe(designSlot);
+  const locale = language === "en" ? "en" : "ar";
+  const textDirection = locale === "en" ? "ltr" : "rtl";
 
   let stageProvider: NanoBananaStageProvider = "studio-fallback";
   let stageModel: string | undefined;
@@ -596,7 +602,7 @@ async function generateSlotCreative(
   const scene: SceneOutcome = await generateArtDirectedScene(env, targetStyle, sceneContext, {
     seed: seedBase + (variantIndex - 1),
     slot: designSlot,
-    textDirection: "rtl",
+    textDirection,
   });
   if (!scene.image && env.GEMINI_API_KEY?.trim()) {
     try {
@@ -604,7 +610,7 @@ async function generateSlotCreative(
         env,
         ART_DIRECTION_STYLES[targetStyle].template,
         sceneContext,
-        { slot: designSlot, textDirection: "rtl" },
+        { slot: designSlot, textDirection },
       );
       backgroundImage = staged.image;
       stageProvider = staged.provider;
@@ -631,7 +637,7 @@ async function generateSlotCreative(
     salesLine: salesLine ?? product.description ?? null,
     visualBrief,
     price: price ?? product.price ?? null,
-    offerText: offerText ?? null,
+    offerText: offerText ?? ((product as EligibleProductRow & { offer_text?: string | null }).offer_text ?? null),
   };
 
   const sceneImageUrls: { 1?: string | null; 2?: string | null } = {};
@@ -663,6 +669,8 @@ async function generateSlotCreative(
     sceneImageUrls,
     stagedImageUrls,
     stagedImageContainsProductByVariant: stagedContains,
+    locale,
+    textDirection,
   });
 
   const variant = variants.find((v) => v.variantNumber === variantIndex) ?? variants[0];
@@ -1058,11 +1066,12 @@ async function runGenerationBatch(
   env: Env,
   params: GenerationContext & {
     mode: "basic" | "batch";
+    language?: "ar" | "en" | "fr" | "de" | "zh" | "ms";
     products: EligibleProductRow[];
     requested: number;
   },
 ): Promise<Response> {
-  const { mode, products, requested, tenantId, tenantIndustry, tenantBrand } = params;
+  const { mode, products, requested, tenantId, tenantIndustry, tenantBrand, language } = params;
   const today = cairoToday();
   const now = Date.now();
   const campaignId = crypto.randomUUID();
@@ -1132,6 +1141,7 @@ async function runGenerationBatch(
         salesLine: product.description,
         price: product.price,
         offerText: offerTexts.get(product.id) ?? null,
+        language,
       });
       creative.campaign_id = campaignId;
       if (stageProvider === "nano-banana") runStageProvider = "nano-banana";
@@ -1278,13 +1288,14 @@ async function handleBasic(
     return runGenerationBatch(env, {
       ...ctx,
       mode: "basic",
+      language: req.language,
       products: selection.products,
       requested: selection.products.length,
     });
   }
 
   const products = await selectEligibleProducts(env, req.count, ctx.tenantId);
-  return runGenerationBatch(env, { ...ctx, mode: "basic", products, requested: req.count });
+  return runGenerationBatch(env, { ...ctx, mode: "basic", language: req.language, products, requested: req.count });
 }
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {

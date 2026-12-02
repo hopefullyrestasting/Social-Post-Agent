@@ -320,6 +320,7 @@ function dualToneHeadline(
 
   return `
     <g id="dual-tone-headline" data-layout="below-product-center" data-design-slot="${designSlot}" data-text-direction="${direction}" data-fitted-font-size="${fitted.fontSize}" data-fitted-lines="${fitted.lines.length}">
+      <rect x="${headlineZone.x}" y="${headlineZone.y - 28}" width="${headlineZone.width}" height="${renderedHeadlineZone.height + 56}" rx="18" fill="#061826" fill-opacity="0.42" />
       <g id="sales-copy-editorial" data-metallic-gold="true">
         ${parts.join("\n        ")}
       </g>
@@ -445,8 +446,8 @@ function promoBadge(
         <rect width="160" height="46" rx="23" fill="#DC2626" />
         <text x="80" y="31" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="20" font-weight="900" fill="#FFFFFF" text-anchor="middle" ${dir}>خصم ${promotion.discountPercent}%</text>
       </g>
-      <text x="${anchors.priceX}" y="74" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="44" font-weight="900" fill="url(#headline-gold-gradient)" stroke="url(#metallic-gold-rim)" stroke-opacity="0.5" stroke-width="0.9" paint-order="stroke" filter="url(#metallic-text-depth)" text-anchor="${anchors.priceAnchor}" ${dir}${textFitAttributes(`${formatPriceValue(promotion.promoPrice)} ${currency}`, (badgeWidth - 80) / 2, 44)}>${escapeXml(formatPriceValue(promotion.promoPrice))} ${escapeXml(currency)}</text>
-      <text x="${anchors.offerX}" y="98" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="20" font-weight="700" fill="#F8FAFC" fill-opacity="0.78" text-anchor="${anchors.offerAnchor}" ${dir} text-decoration="line-through"${textFitAttributes(`${formatPriceValue(promotion.originalPrice)} ${currency}`, (badgeWidth - 80) / 2, 20)}>${escapeXml(formatPriceValue(promotion.originalPrice))} ${escapeXml(currency)}</text>
+      <text id="promo-price" x="${anchors.priceX}" y="74" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="44" font-weight="900" fill="url(#headline-gold-gradient)" stroke="url(#metallic-gold-rim)" stroke-opacity="0.5" stroke-width="0.9" paint-order="stroke" filter="url(#metallic-text-depth)" text-anchor="${anchors.priceAnchor}" ${dir}${textFitAttributes(`${formatPriceValue(promotion.promoPrice)} ${currency}`, (badgeWidth - 80) / 2, 44)}>${escapeXml(formatPriceValue(promotion.promoPrice))} ${escapeXml(currency)}</text>
+      <text id="promo-original-price" x="${anchors.offerX}" y="98" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="20" font-weight="700" fill="#F8FAFC" fill-opacity="0.78" text-anchor="${anchors.offerAnchor}" ${dir} text-decoration="line-through"${textFitAttributes(`${formatPriceValue(promotion.originalPrice)} ${currency}`, (badgeWidth - 80) / 2, 20)}>${escapeXml(formatPriceValue(promotion.originalPrice))} ${escapeXml(currency)}</text>
     </g>
   `;
 }
@@ -469,8 +470,8 @@ function operatorOfferBadge(
   return `
     <g id="operator-offer-badge" data-price="${escapeXml(priceText)}" data-offer="${escapeXml(offerText)}" data-text-direction="${direction}" transform="translate(${x}, ${y})" filter="url(#card-shadow)">
       <rect width="${badgeWidth}" height="${height}" rx="24" fill="#061826" fill-opacity="0.62" stroke="url(#metallic-gold-rim)" stroke-width="2.5" />
-      ${priceText ? `<text x="${anchors.priceX}" y="62" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="46" font-weight="900" fill="url(#headline-gold-gradient)" filter="url(#metallic-text-depth)" text-anchor="${anchors.priceAnchor}" ${dir}${textFitAttributes(priceText, priceWidth, 46)}>${escapeXml(priceText)}</text>` : ""}
-      ${offerText ? `<text x="${priceText ? anchors.offerX : badgeWidth / 2}" y="${priceText ? 104 : 64}" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="30" font-weight="700" fill="#F8FAFC" text-anchor="${priceText ? anchors.offerAnchor : "middle"}" ${dir}${textFitAttributes(offerText, offerWidth, 30)}>${escapeXml(offerText)}</text>` : ""}
+      ${priceText ? `<text id="operator-price" x="${anchors.priceX}" y="62" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="46" font-weight="900" fill="url(#headline-gold-gradient)" filter="url(#metallic-text-depth)" text-anchor="${anchors.priceAnchor}" ${dir}${textFitAttributes(priceText, priceWidth, 46)}>${escapeXml(priceText)}</text>` : ""}
+      ${offerText ? `<text id="operator-offer" x="${priceText ? anchors.offerX : badgeWidth / 2}" y="${priceText ? 104 : 64}" font-family="${escapeXml(brand.visual.fonts.primary)}" font-size="30" font-weight="700" fill="#F8FAFC" text-anchor="${priceText ? anchors.offerAnchor : "middle"}" ${dir}${textFitAttributes(offerText, offerWidth, 30)}>${escapeXml(offerText)}</text>` : ""}
     </g>
   `;
 }

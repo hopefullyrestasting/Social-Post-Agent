@@ -13,7 +13,6 @@ const ALLOWED_IMAGE_TYPES = new Set([
   "image/png",
   "image/jpeg",
   "image/webp",
-  "image/svg+xml",
 ]);
 
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB

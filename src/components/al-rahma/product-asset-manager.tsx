@@ -80,7 +80,7 @@ type BulkRow = {
   message: string;
 };
 
-const MAX_EDGE = 1400;
+const MAX_EDGE = 1600;
 const INITIAL_VISIBLE = 12;
 const MAX_BULK_FILES = 15;
 
@@ -124,18 +124,15 @@ async function prepareImage(file: File): Promise<PreparedImage> {
   const context = canvas.getContext("2d");
   if (!context) throw new Error("المتصفح لا يدعم معالجة الصور.");
 
-  const keepPng = file.type === "image/png" && file.size <= 1_200_000;
-  if (!keepPng) {
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, canvas.width, canvas.height);
-  }
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
   context.imageSmoothingQuality = "high";
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
-  const mime = keepPng ? "image/png" : "image/jpeg";
+  const mime = "image/jpeg";
   let quality = 0.84;
   let preview = canvas.toDataURL(mime, quality);
-  if (!keepPng && preview.length > 900_000) {
+  if (preview.length > 900_000) {
     quality = 0.7;
     preview = canvas.toDataURL(mime, quality);
   }
@@ -148,7 +145,7 @@ async function prepareImage(file: File): Promise<PreparedImage> {
     );
   });
 
-  const extension = mime === "image/png" ? "png" : "jpg";
+  const extension = "jpg";
   const baseName = file.name.replace(/\.[^.]+$/, "") || "packshot";
   return { blob, preview, name: `${baseName}.${extension}` };
 }

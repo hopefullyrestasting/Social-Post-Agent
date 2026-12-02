@@ -336,9 +336,10 @@ async function testHarvestSelection() {
   const response = await postHarvestRandom({
     request: new Request("https://example.test/api/ai/harvest-random", {
       method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Key": "test-admin-key" },
       body: JSON.stringify({ count: 0 }),
     }),
-    env: { DB: db as unknown as D1Database },
+    env: { DB: db as unknown as D1Database, ADMIN_API_KEY: "test-admin-key" },
   } as unknown as Parameters<typeof postHarvestRandom>[0]);
   assert.equal(response.status, 400, "count must be clamped to 1-5.");
   assert.equal(response.headers.get("Cache-Control"), "no-store");
@@ -366,10 +367,10 @@ async function testBackgroundOnlyNanoBanana() {
   const rejected = await postNanoBananaStage({
     request: new Request("https://example.test/api/ai/nano-banana-stage", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Admin-Key": "test-admin-key" },
       body: JSON.stringify({ imageUrl: "https://example.test/packshot.png" }),
     }),
-    env: {},
+    env: { ADMIN_API_KEY: "test-admin-key" },
   } as any);
   assert.equal(rejected.status, 400);
   const body = (await rejected.json()) as Record<string, unknown>;

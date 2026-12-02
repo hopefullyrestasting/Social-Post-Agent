@@ -21,6 +21,7 @@ import {
 
 interface Env {
   DB: D1Database;
+  ADMIN_API_KEY?: string;
 }
 
 interface CalendarRow {
@@ -152,6 +153,9 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 };
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+  const { requireAdmin } = await import("../admin/_admin");
+  const denied = await requireAdmin(request, env);
+  if (denied) return denied;
   let payload: unknown;
   try {
     payload = await request.json();

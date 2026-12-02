@@ -381,29 +381,29 @@ export function commercialBadgeYForSize(width: number, height: number): number {
 
 export interface CommercialBadgeAnchors {
   priceX: number;
-  priceAnchor: "start" | "end";
+  priceAnchor: "middle";
   offerX: number;
-  offerAnchor: "start" | "end";
+  offerAnchor: "middle";
 }
 
-/** RTL keeps price right-aligned; LTR mirrors it without changing the data. */
+/** Use physical column centers so SVG bidi alignment cannot push text off-canvas. */
 export function commercialBadgeAnchors(
   badgeWidth: number,
   direction: TextDirection,
 ): CommercialBadgeAnchors {
   if (direction === "ltr") {
     return {
-      priceX: 28,
-      priceAnchor: "start",
-      offerX: badgeWidth - 28,
-      offerAnchor: "end",
+      priceX: badgeWidth * 0.25,
+      priceAnchor: "middle",
+      offerX: badgeWidth * 0.75,
+      offerAnchor: "middle",
     };
   }
   return {
-    priceX: badgeWidth - 28,
-    priceAnchor: "end",
-    offerX: 28,
-    offerAnchor: "start",
+    priceX: badgeWidth * 0.75,
+    priceAnchor: "middle",
+    offerX: badgeWidth * 0.25,
+    offerAnchor: "middle",
   };
 }
 

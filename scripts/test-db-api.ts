@@ -1927,8 +1927,9 @@ async function run() {
   const toggleRes = await postCalendar(
     context(toggleDb, "https://example.test/api/db/calendar", {
       method: "POST",
+      headers: { "X-Admin-Key": "test-admin-key" },
       body: JSON.stringify({ action: "toggle", id: "cc-eg-ramadan", is_active: false }),
-    }),
+    }, { ADMIN_API_KEY: "test-admin-key" }),
   );
   assert.equal(toggleRes.status, 200);
   assert.ok(
@@ -1938,8 +1939,9 @@ async function run() {
   const notFoundToggle = await postCalendar(
     context(new MockDatabase(), "https://example.test/api/db/calendar", {
       method: "POST",
+      headers: { "X-Admin-Key": "test-admin-key" },
       body: JSON.stringify({ action: "toggle", id: "missing", is_active: false }),
-    }),
+    }, { ADMIN_API_KEY: "test-admin-key" }),
   );
   assert.equal(notFoundToggle.status, 404);
 

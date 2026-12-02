@@ -70,6 +70,8 @@ export interface ProductionRequest {
   designSlot?: CreativeSlot;
   /** Text direction for headline/commercial alignment. Defaults to RTL. */
   textDirection?: TextDirection;
+  /** Copy locale for the UI language. */
+  locale?: "ar" | "en";
 }
 
 export type ProductionVariantsRequest = Omit<ProductionRequest, "variant" | "template" | "sceneImageUrl" | "stagedImageUrl"> & {
@@ -205,7 +207,7 @@ export class ProductionEngine {
     const height = request.height ?? brand.visual.format.height;
     const angle = resolveAngle(variantNumber, product);
     const designSlot: CreativeSlot = request.designSlot ?? (variantNumber === 2 ? 2 : 1);
-    const textDirection: TextDirection = request.textDirection ?? "rtl";
+    const textDirection: TextDirection = request.textDirection ?? (request.locale === "en" ? "ltr" : "rtl");
     const designRecipe = creativeSlotRecipe(designSlot);
 
     const today =
@@ -238,6 +240,7 @@ export class ProductionEngine {
       ctaIndex: variantNumber - 1,
       occasionGreeting: occasion?.greeting,
       brand,
+      locale: request.locale ?? "ar",
     });
 
     const verifiedBenefit =

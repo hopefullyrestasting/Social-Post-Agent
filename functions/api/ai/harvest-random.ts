@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requireAdmin } from "../admin/_admin";
 import { saveResearchRecord } from "../db/research/ingest";
 import { validateRemoteImageUrl } from "./remove-bg";
 
@@ -955,6 +956,8 @@ export async function harvestRandomProducts(
 }
 
 export const onRequestPost: PagesFunction<HarvestEnv> = async ({ request, env }) => {
+  const denied = await requireAdmin(request, env);
+  if (denied) return denied;
   let payload: unknown = undefined;
   try {
     const text = await request.text();

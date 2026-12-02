@@ -9,6 +9,8 @@
  * separately by the SVG overlay (`packshot-hero`).
  */
 
+import { requireAdmin } from "../admin/_admin";
+
 import {
   buildDesignPromptBlock,
   type CreativeSlot,
@@ -21,6 +23,7 @@ import {
 
 export interface NanoBananaEnv {
   GEMINI_API_KEY?: string;
+  ADMIN_API_KEY?: string;
 }
 
 export type NanoBananaStageProvider = "nano-banana" | "studio-fallback";
@@ -269,6 +272,8 @@ export async function generateBackgroundWithNanoBanana(
 }
 
 export const onRequestPost: PagesFunction<NanoBananaEnv> = async ({ request, env }) => {
+  const denied = await requireAdmin(request, env);
+  if (denied) return denied;
   let payload: unknown = {};
   try {
     const text = await request.text();

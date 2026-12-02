@@ -127,10 +127,7 @@ function safeOverlayText(value: string | null | undefined, locale: CopyLocale, m
 }
 
 function overlayLocale(options: OverlayOptions): CopyLocale {
-  const brand = options.brand;
-  if (!brand) return "ar";
-  const brandName = brand && "brandName" in brand ? brand.brandName : "";
-  return !brandName || containsArabicScript(brandName) ? "ar" : "en";
+  return options.textDirection === "ltr" ? "en" : "ar";
 }
 
 export function sanitizeOverlayOptions<T extends OverlayOptions>(options: T): T {
