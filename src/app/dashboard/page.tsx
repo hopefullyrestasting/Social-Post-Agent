@@ -10,6 +10,7 @@ import GeneratedCreativesGallery, {
 import IDMark from "@/components/idesign/id-mark";
 import StudioEmblem from "@/components/idesign/studio-emblem";
 import LanguageSwitcher from "@/components/idesign/language-switcher";
+import TenantNotice from "@/components/al-rahma/tenant-notice";
 import {
   accessKeyHeaders,
   installAccessKeyFetch,
@@ -280,6 +281,8 @@ export default function DashboardPage() {
           <div className="flex flex-wrap items-center gap-2"><LanguageSwitcher language={language} onChange={chooseLanguage} label={text("language")} dir={direction}/><Link href="/" className="rounded-lg border border-blue-200 px-3 py-2 text-sm font-bold text-[#1D4ED8] transition hover:bg-blue-50">{text("home")}</Link><a href={IDESIGN_STUDIO_CONFIG.whatsappUrl} target="_blank" rel="noreferrer" className="rounded-lg bg-[#2563EB] px-3 py-2 text-sm font-bold text-white transition hover:bg-[#1D4ED8]">{text("support")}</a></div>
         </div>
       </header>
+
+      <TenantNotice language={language} />
 
       {workspaceReady && !showKeyManager ? (
         <section className="border-b border-emerald-100 bg-emerald-50/70" aria-live="polite">
