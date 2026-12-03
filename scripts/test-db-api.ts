@@ -776,6 +776,8 @@ async function testCompositeCampaignWiring() {
 
   const models: string[] = [];
   const aiEnv = {
+    ALLOW_GENERATIVE_PRODUCT: "on",
+    HERO_RESOLVE: "off",
     AI: {
       run: async (model: string, input: Record<string, unknown>) => {
         models.push(model);
