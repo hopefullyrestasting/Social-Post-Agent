@@ -25,7 +25,17 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
            k.locked_brand_name, k.locked_industry, k.locked_logo_url,
            k.in_flight_until, k.last_generation_at,
            (SELECT COUNT(*) FROM products p WHERE p.tenant_key_id = k.id) AS total_products,
-           (SELECT COUNT(*) FROM products p WHERE p.tenant_key_id = k.id AND p.last_advertised_at IS NOT NULL) AS generated_products
+           (SELECT COUNT(*) FROM products p WHERE p.tenant_key_id = k.id AND p.last_advertised_at IS NOT NULL) AS generated_products,
+           (SELECT p.amount_cents FROM payments p WHERE p.tenant_key_id = k.id ORDER BY p.paid_at DESC LIMIT 1) AS last_amount_cents,
+           (SELECT p.currency FROM payments p WHERE p.tenant_key_id = k.id ORDER BY p.paid_at DESC LIMIT 1) AS last_currency,
+           (SELECT p.tier FROM payments p WHERE p.tenant_key_id = k.id ORDER BY p.paid_at DESC LIMIT 1) AS last_tier,
+           (SELECT p.paid_at FROM payments p WHERE p.tenant_key_id = k.id ORDER BY p.paid_at DESC LIMIT 1) AS last_paid_at,
+           (SELECT p.period_end FROM payments p WHERE p.tenant_key_id = k.id ORDER BY p.paid_at DESC LIMIT 1) AS last_period_end,
+           (SELECT MIN(p.period_start) FROM payments p WHERE p.tenant_key_id = k.id) AS subscription_start,
+           (SELECT MAX(p.period_end) FROM payments p WHERE p.tenant_key_id = k.id) AS renews_at,
+           (SELECT n.id FROM tenant_notices n WHERE n.tenant_key_id = k.id AND n.dismissed_at IS NULL ORDER BY n.created_at DESC LIMIT 1) AS notice_id,
+           (SELECT n.message FROM tenant_notices n WHERE n.tenant_key_id = k.id AND n.dismissed_at IS NULL ORDER BY n.created_at DESC LIMIT 1) AS notice_message,
+           (SELECT n.created_at FROM tenant_notices n WHERE n.tenant_key_id = k.id AND n.dismissed_at IS NULL ORDER BY n.created_at DESC LIMIT 1) AS notice_created_at
     FROM activation_keys k ${clause}
     ORDER BY k.created_at DESC, k.id DESC LIMIT ? OFFSET ?`).bind(...values, limit, offset).all();
   const now = Math.floor(Date.now()/1000);
