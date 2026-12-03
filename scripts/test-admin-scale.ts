@@ -37,7 +37,7 @@ async function run() {
   assert.match(support, /reset_brand_lock/);
   assert.match(support, /locked_brand_name = NULL/);
   const adminPage = readFileSync("src/app/admin/page.tsx", "utf8");
-  assert.match(adminPage, /Reset Brand Lock/);
+  assert.match(adminPage, /<td><div style=\{\{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"\}\}>.*?Reset queue.*?Unlock brand.*?Reset brand.*?<\/div><\/td>/);
   assert.match(adminPage, /activation key remains valid/);
   console.log("admin authorization and scale contract checks passed");
 }
