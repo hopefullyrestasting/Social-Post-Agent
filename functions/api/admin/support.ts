@@ -19,7 +19,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   } else if (action === "extend_expiry") {
     const days = Number(body.days); if (!Number.isInteger(days) || days < 1 || days > 3650) return Response.json({success:false,error:"days must be 1–3650."},{status:400});
     await env.DB.prepare("UPDATE activation_keys SET expires_at = MAX(COALESCE(expires_at, ?), ?) + ? WHERE id = ?").bind(now,now,days*86400,tenantId).run();
-  } else if (action === "unlock_brand" || action === "reset_brand_lock") {
+  } else if (action === "unlock_brand") {
+    // Safe unlock: opens the brand so the tenant can lock a new one. Erases nothing.
+    await env.DB.batch([
+      env.DB.prepare("UPDATE activation_keys SET brand_locked = 0, locked_at = NULL WHERE id = ?").bind(tenantId),
+      env.DB.prepare("UPDATE brand_profiles SET is_active = 0, updated_at = ? WHERE id = ?").bind(now, tenantId),
+    ]);
+  } else if (action === "reset_brand_lock") {
     const statements: D1PreparedStatement[] = [
       env.DB.prepare(
         `UPDATE activation_keys
