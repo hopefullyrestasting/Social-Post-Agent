@@ -22,7 +22,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   const count = await env.DB.prepare(`SELECT COUNT(*) AS count FROM activation_keys k ${clause}`).bind(...values).first<{count:number}>();
   const result = await env.DB.prepare(`
     SELECT k.id, k.label, k.status, k.created_at, k.expires_at, k.brand_locked,
-           k.locked_brand_name, k.locked_industry, k.locked_logo_url,
+           k.locked_brand_name, k.locked_industry, k.locked_logo_url, k.theme_id,
            k.in_flight_until, k.last_generation_at,
            (SELECT COUNT(*) FROM products p WHERE p.tenant_key_id = k.id) AS total_products,
            (SELECT COUNT(*) FROM products p WHERE p.tenant_key_id = k.id AND p.last_advertised_at IS NOT NULL) AS generated_products,
