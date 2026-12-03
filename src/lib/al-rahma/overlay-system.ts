@@ -375,27 +375,34 @@ function imageAspect(url: string): number | null {
  * equals its corner radius, so the photo's square corners fit exactly and no
  * edge is feathered, clipped or masked.
  */
-function photoPackshot(width: number, productUrl: string, aspect: number, zone: { top: number; bottom: number }): string {
+function photoPackshot(width: number, productUrl: string, aspect: number, zone: { top: number; bottom: number }, slot: number): string {
   const pad = 28;
   // The card fills the zone between the headline and the footer: up to 82% of
   // the canvas width, vertically centred, photo fitted inside by aspect ratio.
-  const maxW = Math.round(width * 0.82) - 2 * pad;
-  const maxH = zone.bottom - zone.top - 2 * pad;
+  // Slot 1: wide card on a tall frosted panel. Slot 2: full-bleed photo, no card.
+  const full = slot === 2;
+  const maxW = full ? width : width - 80 - 2 * pad;
+  const maxH = full ? zone.bottom - zone.top : zone.bottom - zone.top - 2 * pad - 60;
   const w = Math.round(aspect > maxW / maxH ? maxW : maxH * aspect);
   const h = Math.round(aspect > maxW / maxH ? maxW / aspect : maxH);
-  const cardW = w + 2 * pad;
-  const cardH = h + 2 * pad;
+  const cardW = full ? w : w + 2 * pad;
+  const cardH = full ? h : h + 2 * pad;
   const cardX = Math.round((width - cardW) / 2);
   const cardY = Math.round((zone.top + zone.bottom - cardH) / 2);
   const floorY = cardY + cardH;
+  const inset = full ? 0 : pad;
+  const frame = full
+    ? `<rect id="photo-band" x="0" y="${zone.top}" width="${width}" height="${zone.bottom - zone.top}" fill="#000000" fill-opacity="0.34" /><rect x="0" y="${zone.top}" width="${width}" height="6" fill="#D6B25E" /><rect x="0" y="${zone.bottom - 6}" width="${width}" height="6" fill="#D6B25E" />`
+    : `<rect id="photo-panel" x="40" y="${zone.top}" width="${width - 80}" height="${zone.bottom - zone.top}" rx="56" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="3" />`;
+  const cardMarkup = full
+    ? ""
+    : `<g id="photo-card" filter="url(#soft-drop)"><rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="${pad}" fill="#FFFFFF" /></g>`;
   return `
     <g id="packshot-hero" data-packshot-hero="true" data-layout="packshot-hero" data-blend="photo-card" data-metallic="true"><g id="product-packshot-hero"></g>
-      <ellipse id="metallic-contact-shadow" cx="${width / 2}" cy="${floorY + 6}" rx="${Math.round(cardW * 0.5)}" ry="26" fill="url(#metallic-contact-shadow-gradient)" />
-      <g id="photo-card" filter="url(#soft-drop)">
-        <rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="${pad}" fill="#FFFFFF" />
-      </g>
+      ${frame}
+      ${cardMarkup}
       <g id="packshot" data-packshot="true">
-        <image data-packshot="true" data-blend="photo-card" href="${escapeXml(productUrl)}" x="${cardX + pad}" y="${cardY + pad}" width="${w}" height="${h}" preserveAspectRatio="none" />
+        <image data-packshot="true" data-blend="photo-card" href="${escapeXml(productUrl)}" x="${cardX + inset}" y="${cardY + inset}" width="${w}" height="${h}" preserveAspectRatio="none" />
       </g>
     </g>
   `;
@@ -404,7 +411,7 @@ function photoPackshot(width: number, productUrl: string, aspect: number, zone: 
 function heroPackshot(
   width: number,
   productUrl: string | null | undefined,
-  options?: { staged?: boolean; photoZone?: { top: number; bottom: number } },
+  options?: { staged?: boolean; photoZone?: { top: number; bottom: number }; slot?: number },
 ): string {
   if (options?.staged) {
     return "";
@@ -429,7 +436,7 @@ function heroPackshot(
 
   const cutout = isTransparentCutout(productUrl);
   const aspect = cutout ? null : imageAspect(productUrl);
-  if (aspect) return photoPackshot(width, productUrl, aspect, options?.photoZone ?? { top: 370, bottom: 1690 });
+  if (aspect) return photoPackshot(width, productUrl, aspect, options?.photoZone ?? { top: 370, bottom: 1690 }, options?.slot ?? 1);
   // Never use mix-blend-mode:multiply: it erodes white/light labels and mutes
   // authentic packaging colors on dark or colored AI scenes. Render the product
   // at 100% vibrancy; prefer clean alpha cutouts (BRIA RMBG) for true separation.
@@ -596,7 +603,7 @@ export class OverlaySystem {
     const photoBottom = hasCommercialBadge ? badgeTextY - 20 : 1690;
     const productZone = stagedContainsProduct
       ? zones.productZone
-      : { x: 95, y: 370, width: 890, height: photoBottom - 370 };
+      : { x: 0, y: 370, width, height: photoBottom - 370 };
     const priceZone = hasCommercialBadge
       ? {
           x: direction === "ltr" ? badgeX + 28 : width / 2 + 12,
@@ -660,7 +667,7 @@ export class OverlaySystem {
         ${shouldShowLogo ? floatingEmblem(brandLogoUrl) : ""}
         ${shouldShowLogo ? '<g id="top-header-pill" data-layout="floating-emblem-compat"></g>' : ""}
         ${dualToneHeadline(width, height, headline, benefit, headlineLines, brand, designSlot, direction)}
-        ${heroPackshot(width, productUrl, { staged: Boolean(stagedImageUrl), photoZone: { top: 370, bottom: photoBottom } })}
+        ${heroPackshot(width, productUrl, { staged: Boolean(stagedImageUrl), photoZone: { top: 370, bottom: photoBottom }, slot: designSlot })}
         ${promotion
           ? promoBadge(width, commercialBadgeYForSize(width, height), promotion, brand, direction)
           : priceText || offerText
