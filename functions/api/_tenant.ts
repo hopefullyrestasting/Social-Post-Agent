@@ -48,6 +48,8 @@ export interface ActivationKeyRow {
   /** Columns added by 0004_tenant_generation_lease.sql. */
   in_flight_until?: number | null;
   last_generation_at?: number | null;
+  /** Column added by 0009_admin_console_data.sql. */
+  theme_id?: string | null;
 }
 
 export interface TenantBrandLock {
