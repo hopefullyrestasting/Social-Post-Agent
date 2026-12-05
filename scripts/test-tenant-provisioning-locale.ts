@@ -44,6 +44,7 @@ class FakeDatabase {
   readonly activations: { id: string; key_hash: string; label: string | null; quota_total: number }[] = [];
   readonly settings = new Map<string, string | null>();
   readonly events = new Map<string, FakeEvent>();
+  readonly payments: { tenant_key_id: string; paid_at: number; amount_cents: number; currency: string; tier: number; period_start: number | null; period_end: number | null; source: string; external_ref: string | null }[] = [];
 
   prepare(sql: string): D1PreparedStatement {
     return new FakeStatement(this, sql) as unknown as D1PreparedStatement;
@@ -82,6 +83,18 @@ class FakeDatabase {
     } else if (sql.includes("UPDATE payhip_webhook_events")) {
       const event = this.events.get(String(values[2]));
       if (event) event.delivery_status = String(values[0]);
+    } else if (sql.includes("INSERT INTO payments")) {
+      this.payments.push({
+        tenant_key_id: String(values[1]),
+        paid_at: Number(values[2]),
+        amount_cents: Number(values[3]),
+        currency: String(values[4]),
+        tier: Number(values[5]),
+        period_start: values[6] === null ? null : Number(values[6]),
+        period_end: values[7] === null ? null : Number(values[7]),
+        source: String(values[8]),
+        external_ref: values[9] === null ? null : String(values[9]),
+      });
     }
   }
 }
@@ -154,6 +167,10 @@ async function run() {
     id: "order-123",
     email: "customer@example.test",
     type: "paid",
+    price: 2000,
+    currency: "USD",
+    date: 1764547200,
+    items: [{ product_id: "2804256", product_key: "LYCKJ", quantity: "1" }],
     signature: await signatureFor(payhipApiKey),
   };
   const webhookDatabase = new FakeDatabase();
@@ -179,6 +196,12 @@ async function run() {
   assert.equal(firstResult.delivery_status, "not_configured");
   assert.equal(webhookDatabase.activations.length, 1);
   assert.equal(webhookDatabase.events.size, 1);
+  assert.equal(webhookDatabase.payments.length, 1);
+  assert.equal(webhookDatabase.payments[0]!.amount_cents, 2000);
+  assert.equal(webhookDatabase.payments[0]!.source, "payhip");
+  assert.equal(webhookDatabase.payments[0]!.external_ref, "order-123");
+  assert.equal(webhookDatabase.payments[0]!.paid_at, 1764547200);
+  assert.equal(webhookDatabase.payments[0]!.period_end, 1764547200 + 365 * 86400);
 
   const duplicateWebhook = await payhipWebhook(
     pagesContext(payhipWebhook, makeWebhookRequest(), webhookEnv),
@@ -190,6 +213,26 @@ async function run() {
   assert.equal(duplicateResult.duplicate, true);
   assert.equal(duplicateResult.tenant_key_id, firstResult.tenant_key_id);
   assert.equal(webhookDatabase.activations.length, 1);
+
+  const otherProduct = await payhipWebhook(
+    pagesContext(
+      payhipWebhook,
+      new Request("https://example.test/api/webhooks/payhip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...signedEvent,
+          id: "order-456",
+          items: [{ product_key: "OTHER1", quantity: "1" }],
+        }),
+      }),
+      webhookEnv,
+    ),
+  );
+  assert.equal(otherProduct.status, 200);
+  assert.equal(((await otherProduct.json()) as { ignored?: boolean }).ignored, true);
+  assert.equal(webhookDatabase.activations.length, 1);
+  assert.equal(webhookDatabase.payments.length, 1);
 
   const invalidSignature = await payhipWebhook(
     pagesContext(
