@@ -269,6 +269,7 @@ export const IDESIGN_STUDIO_CONFIG = {
   tagline: "by iDesign",
   websiteLabel: "idesign.social",
   websiteUrl: "https://idesign.social",
+  dashboardUrl: "https://postcraft.idesign.social/dashboard",
   faviconUrl: "https://idesign.social/favicon.svg",
   email: "info@idesign.social",
   emailUrl: "mailto:info@idesign.social",

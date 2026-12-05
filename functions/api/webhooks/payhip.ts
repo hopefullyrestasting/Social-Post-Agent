@@ -1,4 +1,5 @@
 import { hashAccessKey, nowSeconds, tenantSettingKey } from "../_tenant";
+import { IDESIGN_STUDIO_CONFIG } from "../../../src/lib/al-rahma/brand-core";
 
 interface Env {
   DB: D1Database;
@@ -21,7 +22,7 @@ interface PayhipPaidEvent {
   customer_last_name?: string;
 }
 
-const DASHBOARD_URL = "https://postcraft.idesign.social/dashboard";
+const DASHBOARD_URL = IDESIGN_STUDIO_CONFIG.dashboardUrl;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);

@@ -7,7 +7,7 @@ type Tenant = { id:string; label:string|null; status:string; expires_at:number|n
 type Health = { tenants:{total:number;active:number;revoked:number;expired:number};products:{total:number;generated:number;remaining:number} };
 type TenantsResponse = { tenants:Tenant[] };
 type IssuedTenant = { id:string; access_key:string; label:string|null; expires_at:number; plan:string; quota_total:number; locale:string; };
-const STUDIO_URL = "https://postcraft.idesign.social/dashboard";
+const STUDIO_URL = IDESIGN_STUDIO_CONFIG.dashboardUrl;
 const clock = (seconds:number|null)=>seconds?new Date(seconds*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):"";
 const ago = (seconds:number|null)=>{if(!seconds)return "never";const mins=Math.max(0,Math.round((Date.now()/1000-seconds)/60));if(mins<1)return "just now";if(mins<60)return mins+" min ago";const hours=Math.round(mins/60);if(hours<24)return hours+" h ago";return Math.round(hours/24)+" d ago";};
 const ADMIN_KEY_STORAGE = "social-post-agent-admin-key";
