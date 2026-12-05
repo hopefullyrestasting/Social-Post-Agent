@@ -3,6 +3,7 @@ import { hashAccessKey, nowSeconds, tenantSettingKey } from "../_tenant";
 interface Env {
   DB: D1Database;
   PAYHIP_API_KEY?: string;
+  PAYHIP_PRODUCT_KEY?: string;
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;
 }
@@ -12,11 +13,15 @@ interface PayhipPaidEvent {
   email: string;
   type: string;
   signature: string;
+  price: number;
+  currency: string;
+  purchasedAt: number;
+  productKeys: string[];
   customer_first_name?: string;
   customer_last_name?: string;
 }
 
-const DASHBOARD_URL = "https://social-post-agent.pages.dev/dashboard";
+const DASHBOARD_URL = "https://postcraft.idesign.social/dashboard";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -94,11 +99,27 @@ function validPaidEvent(payload: Record<string, unknown>): PayhipPaidEvent | nul
   ) {
     return null;
   }
+  const price = Number(payload.price);
+  if (!Number.isSafeInteger(price) || price < 0 || price > 100_000_000) return null;
+  const rawCurrency = typeof payload.currency === "string" ? payload.currency.trim().toUpperCase() : "";
+  const currency = /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : "USD";
+  const rawDate = Number(payload.date);
+  const purchasedAt = Number.isSafeInteger(rawDate) && rawDate > 0 ? rawDate : nowSeconds();
+  const productKeys = Array.isArray(payload.items)
+    ? payload.items
+        .filter(isRecord)
+        .map((item) => (typeof item.product_key === "string" ? item.product_key.trim().toUpperCase() : ""))
+        .filter((key) => key.length > 0)
+    : [];
   return {
     id: payload.id,
     email: payload.email,
     type: payload.type,
     signature: payload.signature,
+    price,
+    currency,
+    purchasedAt,
+    productKeys,
     ...(typeof payload.customer_first_name === "string"
       ? { customer_first_name: payload.customer_first_name.slice(0, 100) }
       : {}),
@@ -154,7 +175,24 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return Response.json({ success: false, error: "Webhook event is missing required fields." }, { status: 400 });
   }
 
+  // The Payhip webhook is account-wide, so ignore sales of other products.
+  const expectedProducts = (env.PAYHIP_PRODUCT_KEY ?? "postcraft,LYCKJ")
+    .split(",")
+    .map((key) => key.trim().toUpperCase())
+    .filter((key) => key.length > 0);
+  if (
+    expectedProducts.length > 0 &&
+    event.productKeys.length > 0 &&
+    !event.productKeys.some((key) => expectedProducts.includes(key))
+  ) {
+    return Response.json(
+      { success: true, ignored: true, reason: "product_mismatch", products: event.productKeys },
+      { headers: { "Cache-Control": "no-store, max-age=0, must-revalidate" } },
+    );
+  }
+
   const now = nowSeconds();
+  const paidAt = event.purchasedAt;
   const tenantId = crypto.randomUUID();
   const accessKey = `arh_${Array.from(
     crypto.getRandomValues(new Uint8Array(24)),
@@ -162,11 +200,11 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   ).join("")}`;
   const keyHash = await hashAccessKey(accessKey);
   const label = `${event.customer_first_name ?? ""} ${event.customer_last_name ?? ""}`.trim() || event.email;
-  const expiresAt = now + 365 * 86_400;
+  const expiresAt = paidAt + 365 * 86_400;
   const statements = [
     env.DB.prepare(
       "INSERT INTO activation_keys (id,key_hash,label,status,created_at,expires_at,brand_locked,quota_total,quota_used) VALUES (?,?,?,'active',?,?,0,0,0)",
-    ).bind(tenantId, keyHash, label, now, expiresAt),
+    ).bind(tenantId, keyHash, label, paidAt, expiresAt),
     env.DB.prepare(
       "INSERT INTO business_settings (key,value,updated_at,tenant_key_id) VALUES (?,?,?,?)",
     ).bind(tenantSettingKey(tenantId, "provisioning.plan"), "annual", now * 1000, tenantId),
@@ -191,6 +229,22 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
          (event_id,event_type,tenant_key_id,delivery_status,created_at,updated_at)
        VALUES (?, 'paid', ?, 'pending', ?, ?)`,
     ).bind(event.id, tenantId, now, now),
+    // The sale itself, so the admin dashboard shows its subscription and payment dates.
+    env.DB.prepare(
+      "INSERT INTO payments (id, tenant_key_id, paid_at, amount_cents, currency, tier, period_start, period_end, source, external_ref, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    ).bind(
+      crypto.randomUUID(),
+      tenantId,
+      paidAt,
+      event.price,
+      event.currency,
+      1,
+      paidAt,
+      expiresAt,
+      "payhip",
+      event.id,
+      now,
+    ),
   ];
 
   try {
