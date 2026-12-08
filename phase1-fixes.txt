@@ -1,0 +1,590 @@
+diff --git a/functions/api/assets/_store.ts b/functions/api/assets/_store.ts
+index ba30290..5e9e118 100644
+--- a/functions/api/assets/_store.ts
++++ b/functions/api/assets/_store.ts
+@@ -149,7 +149,7 @@ export interface StoredAsset {
+ 
+ export type StoreAssetResult =
+   | { ok: true; asset: StoredAsset }
+-  | { ok: false; status: number; error: string };
++  | { ok: false; status: number; error: string; code?: string };
+ 
+ export interface StoreAssetInput {
+   /** Request origin, used to build the public `/api/assets/file` URL. */
+@@ -235,8 +235,8 @@ export async function storeProductAsset(
+       return {
+         ok: false,
+         status: 413,
+-        error:
+-          "الصورة كبيرة على التخزين المدمج (بدون R2). اربط حاوية R2 باسم PRODUCT_ASSETS أو ارفع صورة أصغر.",
++        code: "image_too_large",
++        error: "The image is too large. Upload a smaller photo.",
+       };
+     }
+     imageUrl = embedded;
+diff --git a/functions/api/assets/upload.ts b/functions/api/assets/upload.ts
+index caddb10..48e3bb7 100644
+--- a/functions/api/assets/upload.ts
++++ b/functions/api/assets/upload.ts
+@@ -176,6 +176,7 @@ export const onRequestPost: PagesFunction<UploadEnv> = async ({
+     );
+   }
+ 
++  let createdProductId: string | null = null;
+   try {
+     const sourceBytes = new Uint8Array(await imageFile.arrayBuffer());
+     let product = productId ? await loadProduct(env, productId, scope.tenantId) : null;
+@@ -190,12 +191,14 @@ export const onRequestPost: PagesFunction<UploadEnv> = async ({
+         tenantId: scope.tenantId,
+         tenantBrandName: scope.tenant?.brand?.brandName?.trim() || null,
+         tenantIndustry,
++        tenantLocale: scope.tenant?.brand?.locale ?? null,
+         fileName: imageFile.name,
+         bytes: sourceBytes,
+         mime,
+         salesLine,
+         skipVision: assetRole === "logo",
+       });
++      createdProductId = created.productId;
+       product = await loadProduct(env, created.productId, scope.tenantId);
+       autoCreated = true;
+       resolvedSalesLine = created.salesLine;
+@@ -233,7 +236,11 @@ export const onRequestPost: PagesFunction<UploadEnv> = async ({
+     });
+ 
+     if (!stored.ok) {
+-      return noStore({ success: false, error: stored.error }, stored.status);
++      if (autoCreated) await discardAutoCreatedProduct(env, product.id, scope.tenantId);
++      return noStore(
++        { success: false, code: stored.code ?? "upload_failed", error: stored.error },
++        stored.status,
++      );
+     }
+ 
+     const asset = stored.asset;
+@@ -280,18 +287,43 @@ export const onRequestPost: PagesFunction<UploadEnv> = async ({
+     });
+   } catch (error) {
+     console.error("Failed to store an uploaded product asset.", error);
++    if (createdProductId) await discardAutoCreatedProduct(env, createdProductId, scope.tenantId);
+     return noStore(
+-      { success: false, error: "Unable to store the product image in D1." },
++      { success: false, code: "upload_failed", error: "The image could not be saved. Please try again." },
+       500,
+     );
+   }
+ };
+ 
++/**
++ * Removes only the product row this same request just created, so a failed
++ * image store does not leave an empty product behind. Pre-existing products
++ * are never touched.
++ */
++async function discardAutoCreatedProduct(
++  env: AssetStoreEnv,
++  productId: string,
++  tenantId: string | null,
++): Promise<void> {
++  try {
++    await env.DB.prepare(
++      `DELETE FROM products WHERE id = ? AND verification_status = 'needs_verification' ${
++        tenantId ? "AND tenant_key_id = ?" : ""
++      } AND NOT EXISTS (SELECT 1 FROM product_assets WHERE product_id = products.id)`,
++    )
++      .bind(productId, ...(tenantId ? [tenantId] : []))
++      .run();
++  } catch (cleanupError) {
++    console.error("Failed to discard an auto-created product after a failed upload.", cleanupError);
++  }
++}
++
+ 
+ type AutoCreateInput = {
+   tenantId: string | null;
+   tenantBrandName: string | null;
+   tenantIndustry: string | null;
++  tenantLocale?: string | null;
+   fileName: string;
+   bytes: Uint8Array;
+   mime: string;
+@@ -326,14 +358,20 @@ async function autoCreateProductFromImage(
+     }
+   }
+ 
+-  const fileStem = input.fileName
++  // Drop camera counters and stray single letters ("2 mug s") so a filename
++  // never becomes the product name unless it reads like a real name.
++  const stemWords = input.fileName
+     .replace(/\.[^.]+$/, "")
+     .replace(/[_-]+/g, " ")
+-    .replace(/\s+/g, " ")
+-    .trim();
++    .split(/\s+/)
++    .filter((word) => word.length > 1 && !/^\d+$/.test(word));
++  const fileStem = stemWords.join(" ").length >= 3 ? stemWords.join(" ") : "";
++  const englishTenant = Boolean(input.tenantLocale && !/^ar([-_]|$)/i.test(input.tenantLocale.trim()));
+   const inferredName = pickMarketingText(
+     [detectedLabel, fileStem],
+-    input.skipVision ? "شعار العلامة التجارية" : "منتج جديد",
++    input.skipVision
++      ? (englishTenant ? "Brand logo" : "شعار العلامة التجارية")
++      : (englishTenant ? "New product" : "منتج جديد"),
+   );
+   const inferredCategory = input.skipVision
+     ? "brand_logo"
+@@ -347,6 +385,7 @@ async function autoCreateProductFromImage(
+         detectedType,
+         tenantIndustry: input.tenantIndustry,
+         fileName: input.fileName,
++        locale: input.tenantLocale,
+       });
+ 
+   const brand = await ensureTenantBrand(env, input.tenantId, input.tenantBrandName);
+diff --git a/functions/api/db/campaigns/run.ts b/functions/api/db/campaigns/run.ts
+index 6ec1b6d..67154b7 100644
+--- a/functions/api/db/campaigns/run.ts
++++ b/functions/api/db/campaigns/run.ts
+@@ -499,6 +499,8 @@ async function generateSlotCreative(
+       phone?: string | null;
+       whatsapp?: string | null;
+       currency?: string | null;
++      locale?: string | null;
++      rtl?: boolean | null;
+     } | null;
+     salesLine?: string | null;
+     price?: number | null;
+@@ -564,6 +566,7 @@ async function generateSlotCreative(
+     visualBrief,
+   };
+ 
++  const sceneDirection: "rtl" | "ltr" = tenantBrand?.rtl === false ? "ltr" : "rtl";
+   const styles: [ArtDirectionStyleId, ArtDirectionStyleId] = [style1, style2];
+   const targetStyle = styles[variantIndex - 1];
+   const designSlot: 1 | 2 = variantIndex;
+@@ -577,7 +580,7 @@ async function generateSlotCreative(
+   const composite = await compositeProductScene(env, compositeReference, sceneContext, {
+     styleId: targetStyle,
+     slot: designSlot,
+-    textDirection: "rtl",
++    textDirection: sceneDirection,
+   });
+ 
+   let stageProvider: NanoBananaStageProvider = "studio-fallback";
+@@ -589,7 +592,7 @@ async function generateSlotCreative(
+     scene = await generateArtDirectedScene(env, targetStyle, sceneContext, {
+       seed: seedBase + (variantIndex - 1),
+       slot: designSlot,
+-      textDirection: "rtl",
++      textDirection: sceneDirection,
+     });
+     if (!scene?.image && env.GEMINI_API_KEY?.trim()) {
+       try {
+@@ -597,7 +600,7 @@ async function generateSlotCreative(
+           env,
+           ART_DIRECTION_STYLES[targetStyle].template,
+           sceneContext,
+-          { slot: designSlot, textDirection: "rtl" },
++          { slot: designSlot, textDirection: sceneDirection },
+         );
+         backgroundImage = staged.image;
+         stageProvider = staged.provider;
+@@ -647,6 +650,8 @@ async function generateSlotCreative(
+             phone: tenantBrand.phone ?? null,
+             whatsapp: tenantBrand.whatsapp ?? null,
+             currency: tenantBrand.currency ?? null,
++            locale: tenantBrand.locale ?? null,
++            rtl: tenantBrand.rtl ?? null,
+           }
+         : null,
+     brandLogoUrl:
+@@ -1033,6 +1038,8 @@ interface GenerationContext {
+     phone?: string | null;
+     whatsapp?: string | null;
+     currency?: string | null;
++    locale?: string | null;
++    rtl?: boolean | null;
+   } | null;
+ }
+ 
+@@ -1362,6 +1369,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+           phone: typeof contact.phone === "string" ? contact.phone : null,
+           whatsapp: typeof contact.whatsapp === "string" ? contact.whatsapp : null,
+           currency: scope.tenant.brand.currency,
++          locale: scope.tenant.brand.locale,
++          rtl: scope.tenant.brand.rtl,
+         }
+       : null,
+   };
+diff --git a/next.config.ts b/next.config.ts
+index 6a0b1df..a88f714 100644
+--- a/next.config.ts
++++ b/next.config.ts
+@@ -2,6 +2,9 @@ import type { NextConfig } from "next";
+ 
+ const nextConfig: NextConfig = {
+   output: "export",
++  env: {
++    NEXT_PUBLIC_BUILD_COMMIT: (process.env.CF_PAGES_COMMIT_SHA || process.env.GITHUB_SHA || "dev").slice(0, 7),
++  },
+   images: {
+     unoptimized: true,
+     remotePatterns: [{ protocol: "https", hostname: "**" }],
+diff --git a/package.json b/package.json
+index f35e498..e0039d7 100644
+--- a/package.json
++++ b/package.json
+@@ -10,7 +10,7 @@
+     "start": "next start",
+     "lint": "eslint src functions",
+     "typecheck": "tsc --noEmit",
+-    "test": "tsx scripts/test-al-rahma-pipeline.ts && tsx scripts/test-db-api.ts && tsx scripts/test-basic-studio.ts && tsx scripts/test-phase16.ts && tsx scripts/test-multi-tenant-phase4.ts && tsx scripts/test-vision-layout.ts && tsx scripts/test-provision-copy.ts && tsx scripts/test-design-rules-compliance.ts && tsx scripts/test-admin-scale.ts && tsx scripts/test-tenant-provisioning-locale.ts"
++    "test": "tsx scripts/test-al-rahma-pipeline.ts && tsx scripts/test-db-api.ts && tsx scripts/test-basic-studio.ts && tsx scripts/test-phase16.ts && tsx scripts/test-multi-tenant-phase4.ts && tsx scripts/test-vision-layout.ts && tsx scripts/test-provision-copy.ts && tsx scripts/test-design-rules-compliance.ts && tsx scripts/test-admin-scale.ts && tsx scripts/test-tenant-provisioning-locale.ts && tsx scripts/test-locale-direction.ts"
+   },
+   "dependencies": {
+     "jszip": "^3.10.2",
+diff --git a/scripts/test-locale-direction.ts b/scripts/test-locale-direction.ts
+new file mode 100644
+index 0000000..1ddfa81
+--- /dev/null
++++ b/scripts/test-locale-direction.ts
+@@ -0,0 +1,35 @@
++import assert from "node:assert/strict";
++import { ProductionEngine } from "../src/lib/al-rahma/production-engine";
++import { buildStudioSalesLine } from "../src/lib/al-rahma/studio-fields";
++
++const product = {
++  title: "Ceramic mug",
++  category: "home",
++  verificationStatus: "verified",
++  verifiedBenefits: [],
++  verifiedUsage: [],
++  productImageUrl: null,
++  warehouseStockStatus: "in_stock",
++  salesLine: "Everyday ceramic mug",
++  price: 199,
++  offerText: "20% off",
++} as never;
++
++for (const [locale, rtl, dir] of [["en", false, "ltr"], ["ar-EG", true, "rtl"]] as const) {
++  const variants = ProductionEngine.executeVariants({
++    product,
++    promotion: null,
++    occasion: null,
++    today: "2026-12-01",
++    brand: { brandName: "Nova Home", industry: "Home", locale, rtl, currency: "EGP" },
++  } as never);
++  for (const variant of variants) {
++    assert.ok(variant.svgOverlay.includes(`dir="${dir}"`), `${locale} svg dir`);
++    assert.ok(variant.svgOverlay.includes('id="headline-scrim"'));
++    assert.ok(!/\b(from|now|store)"?$/i.test(variant.copy.benefitLine.trim()), "no padded filler word");
++    if (locale === "en") assert.ok(!/[\u0600-\u06FF]/.test(variant.copy.headline + variant.copy.benefitLine));
++  }
++}
++assert.equal(buildStudioSalesLine({ locale: "en" }), "Carefully chosen for you");
++assert.equal(buildStudioSalesLine({}), "منتج مختار بعناية لك");
++console.log("locale/direction tests passed");
+diff --git a/src/app/dashboard/page.tsx b/src/app/dashboard/page.tsx
+index 5f8ac7e..148f4f2 100644
+--- a/src/app/dashboard/page.tsx
++++ b/src/app/dashboard/page.tsx
+@@ -32,6 +32,7 @@ import {
+   isSupportedLogoMime,
+   logoAcceptAttribute,
+   prepareLogoFile,
++  prepareProductPhoto,
+   usableAssetUrl,
+ } from "@/lib/al-rahma/logo-upload";
+ 
+@@ -111,7 +112,6 @@ async function fetchCampaigns(signal?: AbortSignal): Promise<GalleryCampaign[]>
+ }
+ 
+ export default function DashboardPage() {
+-  void GeneratedCreativesGallery;
+   const [language, setLanguage] = useState<LanguageCode>("en");
+   const [enlargeImage, setEnlargeImage] = useState<string | null>(null);
+   const [enlargeCaption, setEnlargeCaption] = useState("");
+@@ -194,7 +194,8 @@ export default function DashboardPage() {
+   const generated = products.filter((product) => Boolean(product.last_advertised_at));
+   const needsBrandSetup = Boolean(tenant && tenant.brand_locked !== true);
+   const workspaceReady = Boolean(tenant && tenant.brand_locked === true && activeKey);
+-  const topCreatives = campaigns.flatMap((campaign) => campaign.creatives).slice(0, 8);
++  const allCreatives = campaigns.flatMap((campaign) => campaign.creatives);
++  const topCreatives = allCreatives.slice(0, 8);
+   const selectedProduct = products.find((product) => product.id === selectedProductId) ?? null;
+ 
+   async function applyAccessKey() {
+@@ -218,7 +219,7 @@ export default function DashboardPage() {
+   async function uploadImages(files: FileList | File[]) {
+     const list = Array.from(files ?? []).filter((file) => file.type.startsWith("image/")); if (list.length === 0) return;
+     installAccessKeyFetch(); setUploading(true); setError(""); let added = 0; let failed = 0; let lastSalesLine = "";
+-    for (const file of list) { const form = new FormData(); form.append("imageFile", file); form.append("autoCreate", "true"); form.append("autoCutout", "true"); try { const response = await fetch("/api/assets/upload", { method: "POST", headers: accessKeyHeaders({ Accept: "application/json" }), body: form }); const body = await readJson<{ salesLine?: string | null }>(response); if (!response.ok || body.success === false) throw new Error(failureMessage(body as ApiFailure, response.status, text("uploadFailed"))); added += 1; if (typeof body.salesLine === "string") lastSalesLine = body.salesLine; } catch (caught) { failed += 1; setError(caught instanceof Error ? caught.message : text("uploadFailed")); } }
++    for (const original of list) { const file = await prepareProductPhoto(original).catch(() => original); const form = new FormData(); form.append("imageFile", file); form.append("autoCreate", "true"); form.append("autoCutout", "true"); try { const response = await fetch("/api/assets/upload", { method: "POST", headers: accessKeyHeaders({ Accept: "application/json" }), body: form }); const body = await readJson<{ salesLine?: string | null }>(response); if (!response.ok || body.success === false) { const failedBody = body as ApiFailure; throw new Error(failedBody.code === "image_too_large" || response.status === 413 ? text("imageTooLarge") : failedBody.code === "upload_failed" ? text("uploadFailedRetry") : failureMessage(failedBody, response.status, text("uploadFailed"))); } added += 1; if (typeof body.salesLine === "string") lastSalesLine = body.salesLine; } catch (caught) { failed += 1; setError(caught instanceof Error ? caught.message : text("uploadFailed")); } }
+     setUploading(false); setNotice(`${text("uploadDone")} ${added}${lastSalesLine ? ` · ${text("salesLine")}: ${lastSalesLine}` : ""}${failed ? ` · ${text("uploadFailed")} ${failed}` : ""}`); setLoading(true); setLoadError(""); setRefreshKey((value) => value + 1);
+   }
+   async function saveProductField(product: Product, patch: ProductPatch) { installAccessKeyFetch(); setError(""); try { const response = await fetch(`/api/db/products?id=${encodeURIComponent(product.id)}`, { method: "PATCH", headers: accessKeyHeaders({ "Content-Type": "application/json", Accept: "application/json" }), body: JSON.stringify(patch) }); const body = await readJson(response); if (!response.ok || body.success === false) throw new Error(failureMessage(body as ApiFailure, response.status, text("saveFailed"))); setNotice(text("saved")); setProducts((previous) => previous.map((item) => (item.id === product.id ? { ...item, ...patch } : item))); } catch (caught) { setError(caught instanceof Error ? caught.message : text("saveFailed")); } }
+@@ -229,7 +230,7 @@ export default function DashboardPage() {
+       setProgress({ phase: "running", detail: isSingle ? text("generationSingleStatus") : `${text("generationBatchStatus")}…` });
+       const response = await fetch("/api/db/campaigns/run", { method: "POST", headers: accessKeyHeaders({ "Content-Type": "application/json", Accept: "application/json" }), body: JSON.stringify(body), cache: "no-store" });
+       const result = await readJson<CampaignResult>(response);
+-      if (!response.ok || result.success === false) { const failed = result as ApiFailure; if (failed.code === "already_generated") { setLoading(true); setRefreshKey((value) => value + 1); } if (failed.code === "generation_rate_limited") { const seconds = Math.max(1, Number((failed as ApiFailure & { retry_after_seconds?: number }).retry_after_seconds) || 1); setRetryBody(body); setProgress({ phase: "busy", detail: `${failed.error || text("generationBusy")} · ${text("generationBusy")} ${seconds} ${text("generationSeconds")}`, retryAfterSeconds: seconds }); return; } throw new Error(failureMessage(failed, response.status, text("saveFailed"))); }
++      if (!response.ok || result.success === false) { const failed = result as ApiFailure; if (failed.code === "already_generated") { setLoading(true); setRefreshKey((value) => value + 1); } if (failed.code === "generation_rate_limited") { const seconds = Math.max(1, Number((failed as ApiFailure & { retry_after_seconds?: number }).retry_after_seconds) || 1); setRetryBody(body); setProgress({ phase: "busy", detail: `${failed.error || text("generationBusy")} · ${text("generationBusy")} ${seconds} ${text("generationSeconds")}`, retryAfterSeconds: seconds }); return; } throw new Error(failed.code === "already_generated" || language === "en" ? failureMessage(failed, response.status, text("saveFailed")) : text("generationFailedRetry")); }
+       const creatives = Array.isArray(result.creatives) ? result.creatives : [];
+       if (creatives.length > 0) { const stamp = currentTimestamp(); setCampaigns((previous) => [{ id: result.generation?.campaignId || `pending-${stamp}`, status: "completed", total_images: creatives.length, creatives: creatives.map((creative, index): GalleryCreative => ({ id: creative.id || `pending-${stamp}-${index}`, product_id: creative.product_id || selectedIds[index] || "", campaign_id: result.generation?.campaignId ?? null, variant_number: creative.variant_number ?? index + 1, image_url: creative.image_url ?? null, svg: creative.svg ?? null, product_name_arabic: creative.product_name_arabic ?? null })) }, ...previous]); await downloadCreativesZip(creatives, `${IDESIGN_STUDIO_CONFIG.exportSlug}-${stamp}.zip`); }
+       setNotice(`${text("generationDone")} ${creatives.length}`); setProgress({ phase: "complete", detail: text("generationComplete") }); setRetryBody(null); setLoading(true); setRefreshKey((value) => value + 1);
+@@ -303,7 +304,7 @@ export default function DashboardPage() {
+       <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-5">
+         {topCreatives.length > 0 ? (
+           <section className="overflow-hidden rounded-2xl border-2 border-[#2563EB] bg-[#1D4ED8] shadow-sm" aria-labelledby="top-creatives-heading">
+-            <div className="flex items-center justify-between gap-3 px-4 py-3 text-white"><div><h2 id="top-creatives-heading" className="text-lg font-black">{text("generatedCreativesTitle")}</h2><p className="text-xs text-blue-100">{topCreatives.length} {text("generatedCount")}</p></div><button type="button" onClick={() => document.getElementById("full-creatives-gallery")?.scrollIntoView({ behavior: "smooth", block: "start" })} className="rounded-lg bg-white px-3 py-2 text-xs font-black text-[#1D4ED8]">{text("viewAllCreatives")}</button></div>
++            <div className="flex items-center justify-between gap-3 px-4 py-3 text-white"><div><h2 id="top-creatives-heading" className="text-lg font-black">{text("generatedCreativesTitle")}</h2><p className="text-xs text-blue-100">{allCreatives.length} {text("generatedCount")}</p></div><button type="button" onClick={() => document.getElementById("full-creatives-gallery")?.scrollIntoView({ behavior: "smooth", block: "start" })} className="rounded-lg bg-white px-3 py-2 text-xs font-black text-[#1D4ED8]">{text("viewAllCreatives")}</button></div>
+             <div className="flex gap-3 overflow-x-auto bg-blue-950/10 p-3" dir="ltr">
+               {topCreatives.map((creative) => { const src = previewSrc(creative); return <article key={creative.id} className="w-[112px] shrink-0 overflow-hidden rounded-xl border border-white/40 bg-white p-1.5 sm:w-[132px]"><div className="aspect-[9/16] overflow-hidden rounded-lg bg-blue-50">{src ? <Image src={src} alt={creative.product_name_arabic || text("creativeProductFallback")} width={132} height={235} unoptimized className="h-full w-full object-contain cursor-zoom-in" onClick={() => src && openEnlargeModal(src, creative.product_name_arabic || text("creativeProductFallback"))} /> : <div className="flex h-full items-center justify-center text-xs text-slate-400">—</div>}</div><button type="button" disabled={!src} onClick={() => src && void downloadCreativePng({ id: creative.id, product_id: creative.product_id, product_name_arabic: creative.product_name_arabic ?? null, variant_number: creative.variant_number ?? null, image_url: creative.image_url ?? null, svg: creative.svg ?? null })} className="mt-1.5 w-full rounded-md bg-[#2563EB] px-1 py-1.5 text-[10px] font-bold text-white disabled:opacity-50">{text("downloadImage")}</button></article>; })}
+             </div>
+@@ -347,7 +348,13 @@ export default function DashboardPage() {
+           </section>
+         </section>
+ 
+-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-blue-100 py-6 text-xs text-slate-500"><p className="flex items-center gap-2"><IDMark small /> {IDESIGN_STUDIO_CONFIG.productName} {IDESIGN_STUDIO_CONFIG.tagline}</p><p className="flex flex-wrap gap-3"><a href={IDESIGN_STUDIO_CONFIG.websiteUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.websiteLabel}</a><a href={IDESIGN_STUDIO_CONFIG.emailUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.email}</a><a href={IDESIGN_STUDIO_CONFIG.whatsappUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.phoneLabel}</a></p></footer>
++        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-blue-100 py-6 text-xs text-slate-500"><p className="flex items-center gap-2"><IDMark small /> {IDESIGN_STUDIO_CONFIG.productName} {IDESIGN_STUDIO_CONFIG.tagline}</p><p className="flex flex-wrap gap-3"><a href={IDESIGN_STUDIO_CONFIG.websiteUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.websiteLabel}</a><a href={IDESIGN_STUDIO_CONFIG.emailUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.email}</a><a href={IDESIGN_STUDIO_CONFIG.whatsappUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.phoneLabel}</a></p><p className="w-full text-[10px] text-slate-400" dir="ltr">build {process.env.NEXT_PUBLIC_BUILD_COMMIT}</p></footer>
++
++        {allCreatives.length > 0 ? (
++          <section id="full-creatives-gallery" className="scroll-mt-4">
++            <GeneratedCreativesGallery campaigns={campaigns} products={products} language={language} loading={loading} error={loadError} />
++          </section>
++        ) : null}
+ 
+         {/* Enlarge Preview Modal */}
+         {enlargeImage && (
+diff --git a/src/lib/al-rahma/arabic-copywriter.ts b/src/lib/al-rahma/arabic-copywriter.ts
+index d4ee9ec..a1b5ef3 100644
+--- a/src/lib/al-rahma/arabic-copywriter.ts
++++ b/src/lib/al-rahma/arabic-copywriter.ts
+@@ -129,6 +129,8 @@ function clean(items: string[] | undefined): string[] {
+ }
+ 
+ function isArabicLocale(brand: BrandConfig): boolean {
++  const locale = (brand.locale || "").trim().toLowerCase();
++  if (locale) return locale === "ar" || locale.startsWith("ar-") || locale.startsWith("ar_");
+   const brandName = (brand.brandName || "").trim();
+   return /[\u0600-\u06FF]/.test(brandName);
+ }
+@@ -153,16 +155,10 @@ function clampWords(text: string, min: number, max: number, isArLocale: boolean)
+   if (words.length > max) return words.slice(0, max).join(" ");
+   if (words.length >= min) return words.join(" ");
+ 
+-  // Pad deterministically with generic commercial words when too short.
+-  const fillers = isArLocale ? ["من", "مخزن", "منتج", "بجودة", "مميزة", "لك", "الآن", "متاح"] : ["from", "store", "product", "quality", "premium", "for", "now", "available"];
+-  const result = [...words];
+-  for (const filler of fillers) {
+-    if (result.length >= min) break;
+-    if (!result.includes(filler)) result.push(filler);
+-  }
+-  // If still short (unlikely), repeat safe generic tail
+-  while (result.length < min) result.push(isArLocale ? "الآن" : "now");
+-  return result.slice(0, max).join(" ");
++  // Short but real copy beats padded filler words ("... from", "... now").
++  void min;
++  void isArLocale;
++  return words.join(" ");
+ }
+ 
+ function categoryLabel(
+diff --git a/src/lib/al-rahma/brand-core.ts b/src/lib/al-rahma/brand-core.ts
+index 7793c85..5caf3cb 100644
+--- a/src/lib/al-rahma/brand-core.ts
++++ b/src/lib/al-rahma/brand-core.ts
+@@ -120,6 +120,10 @@ export interface BrandConfig {
+   contact: BrandContact;
+   commercial: BrandCommercialConfig;
+   hashtags: string[];
++  /** Tenant copy locale (for example "ar-EG" or "en"). Unset falls back to script detection. */
++  locale?: string;
++  /** Tenant reading direction. Unset means rtl for Arabic copy, ltr otherwise. */
++  rtl?: boolean;
+ }
+ 
+ export const AL_RAHMA_BRAND_CONFIG: BrandConfig = {
+@@ -243,6 +247,8 @@ export interface TenantBrandContext {
+   currency?: string | null;
+   timezone?: string | null;
+   hashtags?: string[] | null;
++  locale?: string | null;
++  rtl?: boolean | null;
+   palette?: Partial<BrandVisualTheme["primaryColors"]> | null;
+ }
+ 
+@@ -325,6 +331,8 @@ export function buildBrandConfigFromTenant(ctx?: TenantBrandSource | null): Bran
+     },
+     commercial: { ...base.commercial, currencyLabel: currency, timezone },
+     hashtags,
++    ...(locked && (source.locale || "").trim() ? { locale: (source.locale || "").trim() } : {}),
++    ...(locked && typeof source.rtl === "boolean" ? { rtl: source.rtl } : {}),
+     visual: {
+       ...base.visual,
+       primaryColors: { ...base.visual.primaryColors, ...palette },
+diff --git a/src/lib/al-rahma/i18n.ts b/src/lib/al-rahma/i18n.ts
+index cf8b726..38ef54e 100644
+--- a/src/lib/al-rahma/i18n.ts
++++ b/src/lib/al-rahma/i18n.ts
+@@ -84,7 +84,8 @@ export function persistLanguagePreference(language: LanguageCode): void {
+ const en = {
+   language: "Language", languageHint: "Choose interface language", home: "Home", support: "Chat support",
+   title: "PostCraft", subtitle: "Upload product photos, review the name, price and offer, then generate two designs per product with no repeats.",
+-  upload: "Upload product images from phone or computer", uploadHint: "Select multiple images; AI inspects each one and suggests a short punchy sales line.",
++  upload: "Upload product images from phone or computer",
++  imageTooLarge: "This image is too large. Try a smaller photo.", uploadFailedRetry: "The image could not be saved. Nothing was added, please try again.", generationFailedRetry: "Generation did not finish. Please try again.", uploadHint: "Select multiple images; AI inspects each one and suggests a short punchy sales line.",
+   products: "Product library", productsHint: "Products stay in sequence. Already generated products are never selected again.",
+   count: "Count", generateNext: "Generate next (2 each)", generateSelected: "Generate selected (2 each)", generating: "Generating...",
+   productName: "Product name", price: "Price", pricePlaceholder: "Optional — leave blank for no price", offer: "Offer", offerPlaceholder: "Optional — e.g. 20% off for a limited time",
+@@ -106,6 +107,7 @@ const dictionary = (overrides: Overrides): Dictionary => ({ ...en, ...overrides
+ const ar = dictionary({
+   language: "اللغة", languageHint: "اختر لغة الواجهة", home: "الرئيسية", support: "الدعم واتساب", title: "PostCraft",
+   subtitle: "ارفع صور منتجاتك، راجع الاسم والسعر والعرض، ثم ولّد تصميمين لكل منتج دون تكرار.", upload: "ارفع صور المنتجات من الجوال أو الكمبيوتر", uploadHint: "اختر عدة صور؛ سيحلل الذكاء الاصطناعي كل صورة ويقترح سطر بيع قصيرًا.",
++  imageTooLarge: "الصورة كبيرة جدًا. جرّب صورة أصغر.", uploadFailedRetry: "تعذر حفظ الصورة. لم تتم إضافة أي شيء، حاول مرة أخرى.", generationFailedRetry: "لم يكتمل التوليد. حاول مرة أخرى.",
+   products: "قائمة المنتجات", productsHint: "المنتجات مرتبة بالتسلسل؛ المنتجات المولّدة لا تُختار مرة أخرى.", count: "العدد", generateNext: "توليد التالي (2 لكل منتج)", generateSelected: "توليد المحدد (2 لكل منتج)", generating: "جارٍ التوليد...", productName: "اسم المنتج", price: "السعر", pricePlaceholder: "اختياري — اتركه فارغًا لعدم عرض السعر", offer: "العرض", offerPlaceholder: "اختياري — مثال: خصم 20% لفترة محدودة", generated: "تم التوليد", remaining: "متبقٍ للتوليد", generateOne: "توليد تصميمين", generateAgain: "توليد مرة أخرى", empty: "لا توجد منتجات بعد. ارفع الصور للبدء.", uploading: "جارٍ الرفع...", uploadDone: "تمت إضافة المنتجات من الصور.", uploadFailed: "تعذر رفع إحدى الصور.", saving: "جارٍ الحفظ...", saved: "تم الحفظ.", saveFailed: "تعذر حفظ المنتج.", nameRequired: "أدخل اسم المنتج.",
+   generationDone: "تم توليد التصاميم وتنزيل الحزمة.", generationPreparing: "جارٍ تجهيز التوليد...", generationBatchStatus: "جارٍ توليد التصاميم", generationSingleStatus: "جارٍ توليد تصميمين للمنتج...", generationComplete: "اكتمل التوليد.", generationBusy: "التوليد مشغول لهذا المفتاح. إعادة المحاولة خلال", generationSeconds: "ثانية", retryGeneration: "إعادة المحاولة الآن", generatedCreativesTitle: "التصميمات المولّدة", generatedCreativesHint: "تظهر هنا التصميمات المحفوظة لكل منتج بعد التوليد، وتبقى بعد تحديث الصفحة.", noGeneratedCreatives: "لا توجد تصميمات مولّدة بعد. ولّد دفعة أو منتجًا واحدًا ليظهر هنا.", galleryLoading: "جارٍ تحميل التصميمات...", refreshCreatives: "تحديث التصميمات", viewAllCreatives: "عرض كل التصاميم", downloadImage: "تنزيل الصورة", downloadAllZip: "تنزيل الكل (ZIP)", variantLabel: "النسخة", creativeProductFallback: "منتج", downloadHint: "يُنتج كل منتج تصميمين، وتُنزّل الحزمة تلقائيًا.", queueHint: "المنتجات المولّدة تنتقل إلى نهاية القائمة ولا تُعاد.", selectProducts: "اختر منتجات", remainingCount: "متبقٍ", generatedCount: "مولّد", salesLine: "سطر البيع", introBadge: "الاستوديو", heroTitle: "إعلانات منتجاتك، ببساطة.", heroSubtitle: "ارفع الصور، راجع التفاصيل، واحصل على تصميمين جاهزين لكل منتج — دون تكرار.", openStudio: "افتح الاستوديو", introCtaNote: "يعمل على الجوال والكمبيوتر.", contact: "تواصل معنا",
+   accessKey: "مفتاح الوصول", accessKeyPlaceholder: "أدخل مفتاح الوصول السنوي", applyKey: "حفظ وتطبيق", keyStatus: "المفتاح", brandStatus: "العلامة", keyRequired: "أدخل مفتاح الوصول وطبّقه أولاً.", accessKeyInvalid: "مفتاح الوصول غير صالح أو منتهي. حدّث المفتاح للمتابعة.", accessKeySaved: "تم حفظ مفتاح الوصول وتطبيقه.", manageKey: "إدارة المفتاح", brandSetupTitle: "إعداد العلامة التجارية (مرة واحدة)", brandSetupHint: "أدخل اسم الشركة والصناعة مرة واحدة. بعد الحفظ تُثبَّت الهوية ويُفعّل التوليد فورًا ولا يمكن تغييرها لاحقًا.", brandSetupRequired: "يلزم إعداد العلامة التجارية مرة واحدة قبل التوليد.", brandName: "اسم العلامة / الشركة", industry: "الصناعة / فئة النشاط", logoUrl: "رابط الشعار (اختياري)", logoFile: "ملف الشعار (اختياري)", logoFileHint: "ارفع شعارًا من الجوال أو الكمبيوتر: PNG أو JPEG أو WebP أو SVG.", logoUploading: "جارٍ رفع الشعار...", logoUploaded: "تم رفع الشعار وهو جاهز للحفظ.", logoUploadFailed: "تعذّر رفع الشعار. جرّب ملفًا أصغر.", logoRemove: "إزالة الشعار المرفوع", provisionedDefaults: "تم تعبئة إعدادات العلامة والدعم من إعدادات المفتاح.", contactInfo: "بيانات التواصل (اختياري)", lockBrand: "تثبيت العلامة والحفظ (مرة واحدة)", lockingBrand: "جارٍ التثبيت...", brandLocked: "تم تثبيت العلامة. التوليد متاح الآن.", productLibrary: "مكتبة المنتجات", selectedProduct: "المنتج المحدد", selectProductPrompt: "اختر منتجًا من المكتبة لمراجعة تفاصيله أو توليد التصاميم.",
+diff --git a/src/lib/al-rahma/logo-upload.ts b/src/lib/al-rahma/logo-upload.ts
+index c6fd65f..6505e2a 100644
+--- a/src/lib/al-rahma/logo-upload.ts
++++ b/src/lib/al-rahma/logo-upload.ts
+@@ -70,6 +70,47 @@ function canvasBlob(canvas: HTMLCanvasElement, type: string, quality?: number):
+   });
+ }
+ 
++/** Product photos stay under the embedded storage budget (about 520 KB decoded). */
++export const PRODUCT_PHOTO_TARGET_BYTES = 420_000;
++
++/**
++ * Shrinks a phone photo in the browser so it fits the embedded storage budget.
++ * Files already under the budget pass through unchanged.
++ */
++export async function prepareProductPhoto(file: File): Promise<File> {
++  if (file.size <= PRODUCT_PHOTO_TARGET_BYTES) return file;
++  const image = await loadImage(file);
++  const width = image.naturalWidth || image.width || 1200;
++  const height = image.naturalHeight || image.height || 1200;
++  for (const attempt of [
++    { edge: 1400, quality: 0.82 },
++    { edge: 1200, quality: 0.74 },
++    { edge: 1000, quality: 0.66 },
++    { edge: 800, quality: 0.6 },
++  ] as const) {
++    const scale = Math.min(1, attempt.edge / Math.max(width, height));
++    const canvas = document.createElement("canvas");
++    canvas.width = Math.max(1, Math.round(width * scale));
++    canvas.height = Math.max(1, Math.round(height * scale));
++    const context = canvas.getContext("2d");
++    if (!context) return file;
++    context.fillStyle = "#ffffff";
++    context.fillRect(0, 0, canvas.width, canvas.height);
++    context.drawImage(image, 0, 0, canvas.width, canvas.height);
++    let blob: Blob;
++    try {
++      blob = await canvasBlob(canvas, "image/jpeg", attempt.quality);
++    } catch {
++      continue;
++    }
++    if (blob.size <= PRODUCT_PHOTO_TARGET_BYTES) {
++      const stem = file.name.replace(/\.[^.]+$/, "") || "photo";
++      return new File([blob], `${stem}.jpg`, { type: "image/jpeg" });
++    }
++  }
++  return file;
++}
++
+ /**
+  * Returns a file that the existing upload endpoint can store and brand-lock can
+  * reference. Raster files under the budget are passed through unchanged.
+diff --git a/src/lib/al-rahma/overlay-system.ts b/src/lib/al-rahma/overlay-system.ts
+index 4066d0c..48114ec 100644
+--- a/src/lib/al-rahma/overlay-system.ts
++++ b/src/lib/al-rahma/overlay-system.ts
+@@ -54,7 +54,7 @@ export function resolveHeadlineLines(
+     const value = candidates[key]?.trim();
+     if (!value) continue;
+     const normalized = normalizeForCompare(value);
+-    if (!normalized || seen.some((earlier) => earlier.includes(normalized))) continue;
++    if (!normalized || seen.some((earlier) => earlier.includes(normalized) || normalized.includes(earlier))) continue;
+     resolved[key] = value;
+     seen.push(normalized);
+   }
+@@ -117,6 +117,11 @@ function commonDefs(): string {
+       <filter id="card-shadow" x="-20%" y="-30%" width="140%" height="170%">
+         <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.12" />
+       </filter>
++      <linearGradient id="headline-scrim" x1="0" y1="0" x2="0" y2="1">
++        <stop offset="0%" stop-color="#050B14" stop-opacity="0.72" />
++        <stop offset="70%" stop-color="#050B14" stop-opacity="0.38" />
++        <stop offset="100%" stop-color="#050B14" stop-opacity="0" />
++      </linearGradient>
+       <filter id="pill-shadow" x="-30%" y="-40%" width="160%" height="180%">
+         <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.10" />
+       </filter>
+@@ -310,6 +315,7 @@ function dualToneHeadline(
+ 
+   return `
+     <g id="dual-tone-headline" data-layout="upper-center" data-design-slot="${designSlot}" data-text-direction="${direction}" data-fitted-font-size="${fitted.fontSize}" data-fitted-lines="${fitted.lines.length}">
++      <rect id="headline-scrim" x="0" y="0" width="${width}" height="${Math.min(height, Math.round(y + 70))}" fill="url(#headline-scrim)" />
+       <g id="sales-copy-editorial" data-metallic-gold="true">
+         ${parts.join("\n        ")}
+       </g>
+@@ -460,12 +466,12 @@ function atmosphericContactBar(
+   const centerY = y + Math.round(barH / 2);
+   const phone = brand.contact.phone.trim();
+   const label = phone
+-    ? `${brand.brandName} - للطلب والتواصل:`
++    ? `${brand.brandName} - ${direction === "ltr" ? "Order and contact:" : "للطلب والتواصل:"}`
+     : brand.brandName;
+   const phoneTspan = phone
+     ? `<tspan dx="14" fill="#FFFFFF" font-weight="700" direction="ltr">${escapeXml(phone)}</tspan>`
+     : "";
+-  const labelTspan = `<tspan fill="#FBBF24" direction="rtl">${escapeXml(label)}</tspan>`;
++  const labelTspan = `<tspan fill="#FBBF24" direction="${direction}">${escapeXml(label)}</tspan>`;
+   const spans =
+     direction === "ltr" ? `${phoneTspan}${labelTspan}` : `${labelTspan}${phoneTspan}`;
+   const fontSize = Math.min(
+diff --git a/src/lib/al-rahma/production-engine.ts b/src/lib/al-rahma/production-engine.ts
+index b6e63e9..1b411f5 100644
+--- a/src/lib/al-rahma/production-engine.ts
++++ b/src/lib/al-rahma/production-engine.ts
+@@ -200,7 +200,8 @@ export class ProductionEngine {
+     const height = request.height ?? brand.visual.format.height;
+     const angle = resolveAngle(variantNumber, product);
+     const designSlot: CreativeSlot = request.designSlot ?? (variantNumber === 2 ? 2 : 1);
+-    const textDirection: TextDirection = request.textDirection ?? "rtl";
++    const textDirection: TextDirection =
++      request.textDirection ?? (typeof brand.rtl === "boolean" ? (brand.rtl ? "rtl" : "ltr") : "rtl");
+     const designRecipe = creativeSlotRecipe(designSlot);
+ 
+     const today =
+diff --git a/src/lib/al-rahma/studio-fields.ts b/src/lib/al-rahma/studio-fields.ts
+index 12653e1..3d0c275 100644
+--- a/src/lib/al-rahma/studio-fields.ts
++++ b/src/lib/al-rahma/studio-fields.ts
+@@ -117,7 +117,11 @@ export function buildStudioSalesLine(input: {
+   detectedType?: string | null;
+   tenantIndustry?: string | null;
+   fileName?: string | null;
++  /** Tenant locale, for example "en" or "ar-EG". Defaults to Arabic. */
++  locale?: string | null;
+ }): string {
++  const english = Boolean(input.locale && !/^ar([-_]|$)/i.test(input.locale.trim()));
++  const generic = english ? "Carefully chosen for you" : "منتج مختار بعناية لك";
+   const fileStem = (input.fileName ?? "")
+     .replace(/\.[^.]+$/, "")
+     .replace(/[_-]+/g, " ")
+@@ -131,10 +135,10 @@ export function buildStudioSalesLine(input: {
+   ]
+     .map((item) => cleanMarketingText(collapse(item ?? ""), ""))
+     .find((item) => item.length > 0);
+-  if (!source) return "منتج مختار بعناية لك";
++  if (!source) return generic;
+   const category = source.split(/\s+/).slice(0, 3).join(" ");
+-  const candidate = `جودة ${category} مميزة لك`;
+-  return sanitizeSalesLine(candidate) || "منتج مختار بعناية لك";
++  const candidate = english ? `Quality ${category} for you` : `جودة ${category} مميزة لك`;
++  return sanitizeSalesLine(candidate) || generic;
+ }
+ 
+ /** Explicit offer metadata may contain a price, but no medical/urgency claims. */
