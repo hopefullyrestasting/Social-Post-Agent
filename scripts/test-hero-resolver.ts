@@ -146,10 +146,12 @@ async function main() {
   );
   assert.equal(marked.path, "raw-upload");
 
-  // run.ts wiring: resolver used, generative composite gated off by default.
+  // run.ts wiring keeps the authentic cutout local and generates a background plate.
   const run = readFileSync("functions/api/db/campaigns/run.ts", "utf8");
   assert.ok(run.includes("resolveHeroImage("));
-  assert.ok(run.includes('ALLOW_GENERATIVE_PRODUCT === "on"'));
+  assert.ok(run.includes("composeAdCreative("));
+  assert.ok(run.includes("loadCachedCutout("));
+  assert.ok(!run.includes("compositeProductScene("));
   assert.ok(!run.includes("removePackshotBackgroundServer"), "run.ts must not call the cutout directly");
   assert.ok(run.includes("heroPath") && run.includes("hero_path") && run.includes("hero_source_url"));
 

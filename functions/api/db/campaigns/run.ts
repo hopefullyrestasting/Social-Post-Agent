@@ -13,7 +13,7 @@ import { creativeSlotRecipe } from "../../../../src/lib/al-rahma/design-library"
 import { parseProductVisualBrief } from "../../../../src/lib/al-rahma/product-visual-brief";
 import { pickMarketingText } from "../../../../src/lib/al-rahma/strict-design-rules";
 import { resolveHeroImage } from "../../ai/resolve-product-image";
-import { compositeProductScene, type ProductCompositeOutcome } from "../../ai/product-composite";
+import { composeAdCreative } from "../../ai/adCompositor";
 import {
   generateBackgroundWithNanoBananaDetailed,
   type NanoBananaStageProvider,
@@ -42,9 +42,9 @@ import {
  *   generates exactly 2 creatives per selected product from the sequential,
  *   not-yet-advertised queue.
  * - Batch (legacy): { limit?: 1..5 } -> generates full campaign in one call.
- * - Plan: { planOnly: true, limit?: 1..5 } -> selects eligible products/slots,
+ * - Plan: { planOnly: true, limit?: 1..100 } -> selects eligible products/slots,
  *   creates a campaign in "planned" state, returns the execution plan.
- * - Single slot: { campaignId?, productId, variantIndex, conditioningImage? }
+ * - Single slot: { campaignId?, productId, variantIndex, cutoutHash?, dominantColors? }
  *   -> generates one variant for one product, appends creatives to the campaign
  *   (creating it if needed), and persists immediately.
  *
@@ -53,6 +53,9 @@ import {
 
 interface Env {
   DB: D1Database;
+  PRODUCT_ASSETS?: {
+    get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null>;
+  };
   REQUIRE_ACCESS_KEY?: string;
   AI?: {
     run: (model: string, input: Record<string, unknown>) => Promise<unknown>;
@@ -60,11 +63,13 @@ interface Env {
   REMOVE_BG_API_KEY?: string;
   TAVILY_API_KEY?: string;
   HERO_RESOLVE?: string;
-  ALLOW_GENERATIVE_PRODUCT?: string;
   GEMINI_API_KEY?: string;
-  HF_TOKEN?: string;
-  HF_COMPOSITE_MODEL?: string;
 }
+
+type CampaignStageProvider =
+  | NanoBananaStageProvider
+  | "workers-ai-flux"
+  | "deterministic-cutout";
 
 interface EligibleProductRow {
   id: string;
@@ -125,11 +130,50 @@ const basicSchema = z
   .object({
     mode: z.literal("basic"),
     count: z.number().int().min(1).max(100).optional(),
+    campaignId: z.string().min(1).max(100).optional(),
     productIds: z
       .array(z.string().trim().min(1).max(100))
       .min(1)
       .max(100)
       .optional(),
+    productCutouts: z
+      .array(
+        z
+          .object({
+            productId: z.string().trim().min(1).max(100),
+            sourceHash: z.string().regex(/^[a-f0-9]{64}$/),
+            dominantColors: z.array(z.string().regex(/^#[0-9A-F]{6}$/i)).length(3),
+          })
+          .strict(),
+      )
+      .max(100)
+      .optional(),
+  })
+  .superRefine((value, context) => {
+    if (value.productCutouts?.length && !value.productIds?.length) {
+      context.addIssue({
+        code: "custom",
+        path: ["productIds"],
+        message: "Product ids are required when cached cutouts are provided.",
+      });
+    }
+    if (value.campaignId && !value.productIds?.length) {
+      context.addIssue({
+        code: "custom",
+        path: ["productIds"],
+        message: "Product ids are required when continuing a planned campaign.",
+      });
+    }
+    if (value.productCutouts) {
+      const ids = value.productCutouts.map((cutout) => cutout.productId);
+      if (new Set(ids).size !== ids.length) {
+        context.addIssue({
+          code: "custom",
+          path: ["productCutouts"],
+          message: "Each product may have only one cached cutout reference.",
+        });
+      }
+    }
   })
   .strict();
 
@@ -140,7 +184,13 @@ const batchSchema = z
 const planSchema = z
   .object({
     planOnly: z.literal(true),
-    limit: z.number().int().min(1).max(5).optional(),
+    previewOnly: z.literal(true).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+    productIds: z
+      .array(z.string().trim().min(1).max(100))
+      .min(1)
+      .max(100)
+      .optional(),
   })
   .strict();
 
@@ -150,14 +200,47 @@ const singleSchema = z
     productId: z.string().min(1),
     variantIndex: z.number().int().min(1).max(2),
     conditioningImage: z.string().min(1).optional(),
+    cutoutHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    dominantColors: z
+      .array(z.string().regex(/^#[0-9A-F]{6}$/i))
+      .length(3)
+      .optional(),
+  })
+  .superRefine((value, context) => {
+    if (Boolean(value.cutoutHash) !== Boolean(value.dominantColors)) {
+      context.addIssue({
+        code: "custom",
+        message: "cutoutHash and dominantColors must be provided together.",
+      });
+    }
   })
   .strict();
 
+interface ProductCutoutCacheRef {
+  productId: string;
+  sourceHash: string;
+  dominantColors: string[];
+}
+
 type RequestMode =
-  | { mode: "basic"; count: number; productIds?: string[] }
+  | {
+      mode: "basic";
+      count: number;
+      campaignId?: string;
+      productIds?: string[];
+      productCutouts?: ProductCutoutCacheRef[];
+    }
   | { mode: "batch"; limit: number }
-  | { mode: "plan"; limit: number }
-  | { mode: "single"; campaignId?: string; productId: string; variantIndex: 1 | 2; conditioningImage?: string };
+  | { mode: "plan"; limit: number; productIds?: string[]; previewOnly?: boolean }
+  | {
+      mode: "single";
+      campaignId?: string;
+      productId: string;
+      variantIndex: 1 | 2;
+      conditioningImage?: string;
+      cutoutHash?: string;
+      dominantColors?: string[];
+    };
 
 function parseRequest(payload: unknown): RequestMode | null {
   const basic = basicSchema.safeParse(payload);
@@ -165,12 +248,21 @@ function parseRequest(payload: unknown): RequestMode | null {
     return {
       mode: "basic",
       count: basic.data.count ?? 5,
+      campaignId: basic.data.campaignId,
       productIds: basic.data.productIds,
+      productCutouts: basic.data.productCutouts,
     };
   }
 
   const plan = planSchema.safeParse(payload);
-  if (plan.success) return { mode: "plan", limit: plan.data.limit ?? 5 };
+  if (plan.success) {
+    return {
+      mode: "plan",
+      limit: plan.data.limit ?? 5,
+      productIds: plan.data.productIds,
+      previewOnly: plan.data.previewOnly,
+    };
+  }
 
   const single = singleSchema.safeParse(payload);
   if (single.success) {
@@ -180,6 +272,8 @@ function parseRequest(payload: unknown): RequestMode | null {
       productId: single.data.productId,
       variantIndex: single.data.variantIndex as 1 | 2,
       conditioningImage: single.data.conditioningImage,
+      cutoutHash: single.data.cutoutHash,
+      dominantColors: single.data.dominantColors,
     };
   }
 
@@ -199,6 +293,39 @@ function parseRequest(payload: unknown): RequestMode | null {
     if (batch.success) return { mode: "batch", limit: batch.data.limit ?? 5 };
   }
   return null;
+}
+
+function base64FromBytes(bytes: Uint8Array): string {
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function loadCachedCutout(
+  env: Env,
+  tenantId: string | null,
+  sourceHash: string,
+): Promise<string | null> {
+  if (!env.PRODUCT_ASSETS) return null;
+  const object = await env.PRODUCT_ASSETS.get(
+    `cutouts/${tenantId ?? "legacy"}/${sourceHash}.png`,
+  );
+  if (!object) return null;
+
+  const bytes = new Uint8Array(await object.arrayBuffer());
+  if (
+    bytes.length < 24 ||
+    bytes.length > 8 * 1024 * 1024 ||
+    bytes[0] !== 0x89 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x4e ||
+    bytes[3] !== 0x47
+  ) {
+    return null;
+  }
+  return `data:image/png;base64,${base64FromBytes(bytes)}`;
 }
 
 interface SceneOutcome {
@@ -497,6 +624,8 @@ async function generateSlotCreative(
     occasion: OccasionGreetingInput | null;
     brandLogoUrl: string | null;
     conditioningImage?: string | null;
+    cutoutImage?: string | null;
+    dominantColors?: string[];
     tenantIndustry?: string | null;
     tenantBrand?: {
       brandName?: string | null;
@@ -512,13 +641,15 @@ async function generateSlotCreative(
     price?: number | null;
     offerText?: string | null;
   },
-): Promise<{ creative: Record<string, unknown>; selectedId: string; stageProvider: NanoBananaStageProvider }> {
+): Promise<{ creative: Record<string, unknown>; selectedId: string; stageProvider: CampaignStageProvider }> {
   const {
     today,
     now,
     occasion,
     brandLogoUrl,
     conditioningImage,
+    cutoutImage,
+    dominantColors,
     tenantIndustry,
     tenantBrand,
     salesLine,
@@ -534,8 +665,17 @@ async function generateSlotCreative(
 
   // Hero image: cached or official packshot, else BRIA cutout, else the upload.
   // The path taken is always recorded; the product pixels are never generated.
-  const hero = await resolveHeroImage(env, product);
-  const cutoutApplied = hero.cutoutApplied;
+  const hero = cutoutImage
+    ? {
+        imageUrl: product.image_url,
+        path: "raw-upload" as const,
+        cutoutApplied: true,
+        sourceUrl: null,
+        generative: false as const,
+        attempts: ["browser transparent PNG"],
+      }
+    : await resolveHeroImage(env, product);
+  const cutoutApplied = Boolean(cutoutImage) || hero.cutoutApplied;
   const productImageUrl = hero.imageUrl;
   const productLabel = pickMarketingText([product.name_arabic], "منتج موثّق");
   const productBrandLabel = pickMarketingText(
@@ -575,35 +715,26 @@ async function generateSlotCreative(
   const designSlot: 1 | 2 = variantIndex;
   const designRecipe = creativeSlotRecipe(designSlot);
 
-  // Conditioning image (client-built 768x1344 canvas with BRIA cutout placed
-  // at hero position) is the preferred reference for img2img so the model paints
-  // the environment around the real bottle; fall back to the authentic photo.
-  const compositeReference = conditioningImage?.trim() || product.image_url;
-
-  // Generative product compositing repaints the product, so it is off unless
-  // ALLOW_GENERATIVE_PRODUCT is "on". When off, the real photo is used as-is.
-  const composite: ProductCompositeOutcome =
-    env.ALLOW_GENERATIVE_PRODUCT === "on"
-      ? await compositeProductScene(env, compositeReference, sceneContext, {
-          styleId: targetStyle,
-          slot: designSlot,
+  const cutoutComposite =
+    cutoutImage && dominantColors
+      ? await composeAdCreative(env, {
+          cutoutDataUrl: cutoutImage,
+          productCategory: product.category ?? "general",
+          dominantColors,
+          aspectRatio: "9:16",
           textDirection: sceneDirection,
+          stylePreset: targetStyle,
+          seed: seedBase + variantIndex - 1,
         })
-      : {
-          image: null,
-          provider: "unavailable",
-          usedReference: false,
-          containsProduct: false,
-          aiComposite: false,
-          fallbackReason: "generative product compositing is off",
-        };
+      : null;
 
-  let stageProvider: NanoBananaStageProvider = "studio-fallback";
-  let stageModel: string | undefined;
+  let stageProvider: CampaignStageProvider =
+    cutoutComposite?.provider ?? "studio-fallback";
+  let stageModel = cutoutComposite?.model;
   let backgroundImage: string | null = null;
   let scene: SceneOutcome | null = null;
 
-  if (!composite.image) {
+  if (!cutoutComposite) {
     scene = await generateArtDirectedScene(env, targetStyle, sceneContext, {
       seed: seedBase + (variantIndex - 1),
       slot: designSlot,
@@ -648,8 +779,8 @@ async function generateSlotCreative(
   const stagedImageUrls: { 1?: string | null; 2?: string | null } = {};
   const stagedContains: { 1?: boolean; 2?: boolean } = {};
   sceneImageUrls[variantIndex] = backgroundImage ?? scene?.image ?? null;
-  stagedImageUrls[variantIndex] = composite.image;
-  stagedContains[variantIndex] = Boolean(composite.image);
+  stagedImageUrls[variantIndex] = cutoutComposite?.image ?? null;
+  stagedContains[variantIndex] = Boolean(cutoutComposite);
 
   const variants = ProductionEngine.executeVariants({
     product: details,
@@ -682,22 +813,23 @@ async function generateSlotCreative(
   const creativeId = crypto.randomUUID();
   const qualityStatus = variant.success ? "passed" : "blocked";
   const styleMeta = ART_DIRECTION_STYLES[targetStyle];
-  const aiComposite = Boolean(composite.image);
-  const aiEngine = aiComposite
-    ? composite.provider
-    : stageProvider === "nano-banana"
+  const containsProduct = Boolean(cutoutComposite);
+  const aiComposite = Boolean(cutoutComposite?.model);
+  const aiEngine =
+    cutoutComposite?.provider ??
+    (stageProvider === "nano-banana"
       ? "nano-banana"
-      : (scene?.provider ?? "deterministic-studio");
-  const aiEngineModel = aiComposite
-    ? composite.model
-    : stageProvider === "nano-banana"
-      ? stageModel
-      : scene?.model;
-  const backgroundProvider = aiComposite
-    ? "reference-conditioned-composite"
-    : stageProvider === "nano-banana"
+      : (scene?.provider ?? "deterministic-studio"));
+  const aiEngineModel = cutoutComposite?.model ?? (
+    stageProvider === "nano-banana" ? stageModel : scene?.model
+  );
+  const backgroundProvider = cutoutComposite?.provider ??
+    (stageProvider === "nano-banana"
       ? "nano-banana"
-      : (scene?.provider ?? "deterministic-studio");
+      : (scene?.provider ?? "deterministic-studio"));
+  const compositeFallbackReason =
+    cutoutComposite?.fallbackReason ??
+    (!cutoutImage ? "transparent product cutout was not provided" : null);
 
   const artDirection = {
     styleId: targetStyle,
@@ -714,16 +846,18 @@ async function generateSlotCreative(
     heroSourceUrl: hero.sourceUrl,
     heroGenerative: hero.generative,
     heroAttempts: hero.attempts.slice(0, 20),
-    stagedProduct: aiComposite,
-    backgroundOnly: !aiComposite,
+    stagedProduct: containsProduct,
+    backgroundOnly: !containsProduct,
     aiComposite,
-    containsProduct: aiComposite,
-    usedReference: aiComposite && composite.usedReference,
-    compositeProvider: aiComposite ? composite.provider : null,
-    compositeModel: aiComposite ? (composite.model ?? null) : null,
+    containsProduct,
+    usedReference: false,
+    compositeProvider: cutoutComposite?.provider ?? null,
+    compositeModel: cutoutComposite?.model ?? null,
     backgroundProvider,
-    compositeFallbackReason: !aiComposite ? composite.fallbackReason ?? null : null,
-    compositeAttempts: composite.attempts ?? [],
+    compositeFallbackReason,
+    compositeAttempts: [],
+    cutoutColors: dominantColors ?? [],
+    cutoutComposite: containsProduct,
     conditioningCanvas: Boolean(conditioningImage?.trim()),
   };
 
@@ -760,8 +894,8 @@ async function generateSlotCreative(
     metadata: variant.metadata,
     stageProvider,
     stageModel,
-    sceneProvider: scene?.provider ?? "deterministic-studio",
-    sceneModel: scene?.model,
+    sceneProvider: cutoutComposite?.provider ?? scene?.provider ?? "deterministic-studio",
+    sceneModel: cutoutComposite?.model ?? scene?.model,
     art_direction_style: targetStyle,
     design_slot: designSlot,
     design_recipe_id: designRecipe.id,
@@ -774,13 +908,13 @@ async function generateSlotCreative(
     hero_path: hero.path,
     hero_source_url: hero.sourceUrl,
     ai_composite: aiComposite,
-    contains_product: aiComposite,
-    used_reference: aiComposite && composite.usedReference,
-    composite_provider: aiComposite ? composite.provider : null,
-    composite_model: aiComposite ? (composite.model ?? null) : null,
-    composite_fallback_reason: !aiComposite ? composite.fallbackReason ?? null : null,
-    composite_attempts: composite.attempts ?? [],
-    composite_diagnostics: !aiComposite ? composite.diagnostics ?? [] : [],
+    contains_product: containsProduct,
+    used_reference: false,
+    composite_provider: cutoutComposite?.provider ?? null,
+    composite_model: cutoutComposite?.model ?? null,
+    composite_fallback_reason: compositeFallbackReason,
+    composite_attempts: [],
+    composite_diagnostics: [],
     artDirection,
     qualityReport: variant.qualityReport,
     _insert: {
@@ -914,36 +1048,72 @@ function stripInternal(creative: Record<string, unknown>): Record<string, unknow
   return rest;
 }
 
-async function handlePlan(env: Env, limit: number, tenantId: string | null = null): Promise<Response> {
+async function handlePlan(
+  env: Env,
+  limit: number,
+  tenantId: string | null = null,
+  productIds?: string[],
+  previewOnly = false,
+): Promise<Response> {
   const today = cairoToday();
   const now = Date.now();
-  const products = await selectEligibleProducts(env, limit, tenantId);
+  let products: EligibleProductRow[];
+  if (productIds?.length) {
+    const selection = await loadExplicitProducts(env, productIds, tenantId);
+    if (selection.alreadyGenerated.length > 0) {
+      return noStore(
+        {
+          success: false,
+          code: "already_generated",
+          error: "Selected products have already been generated.",
+          productIds: selection.alreadyGenerated,
+        },
+        409,
+      );
+    }
+    if (selection.missing.length > 0) {
+      return noStore(
+        {
+          success: false,
+          code: "products_not_eligible",
+          error: "Selected products are missing or not eligible for generation.",
+          productIds: selection.missing,
+        },
+        404,
+      );
+    }
+    products = selection.products;
+  } else {
+    products = await selectEligibleProducts(env, limit, tenantId);
+  }
   const campaignId = crypto.randomUUID();
   const campaignDate = today;
 
   if (products.length === 0) {
-    await env.DB.prepare(
-      `INSERT INTO campaigns
-         (id, campaign_date, status, selected_product_ids, total_products,
-          total_images, started_at, completed_at, error_summary, created_at, tenant_key_id)
-       VALUES (?, ?, 'empty', '[]', 0, 0, ?, ?, ?, ?, ?)`,
-    )
-      .bind(
-        campaignId,
-        campaignDate,
-        now,
-        now,
-        "No eligible verified products with verified primary images were found.",
-        now,
-        tenantId,
+    if (!previewOnly) {
+      await env.DB.prepare(
+        `INSERT INTO campaigns
+           (id, campaign_date, status, selected_product_ids, total_products,
+            total_images, started_at, completed_at, error_summary, created_at, tenant_key_id)
+         VALUES (?, ?, 'empty', '[]', 0, 0, ?, ?, ?, ?, ?)`,
       )
-      .run();
+        .bind(
+          campaignId,
+          campaignDate,
+          now,
+          now,
+          "No eligible verified products with verified primary images were found.",
+          now,
+          tenantId,
+        )
+        .run();
+    }
 
     return noStore({
       success: true,
       mode: "plan",
       campaign: {
-        id: campaignId,
+        id: previewOnly ? null : campaignId,
         campaign_date: campaignDate,
         status: "empty",
         total_products: 0,
@@ -962,7 +1132,9 @@ async function handlePlan(env: Env, limit: number, tenantId: string | null = nul
   }
 
   const totalSlots = products.length * 2;
-  await ensureCampaign(env, campaignId, campaignDate, now, products.length, totalSlots, tenantId);
+  if (!previewOnly) {
+    await ensureCampaign(env, campaignId, campaignDate, now, products.length, totalSlots, tenantId);
+  }
 
   const slots = products.flatMap((p, pi) =>
     ([1, 2] as VariantIndex[]).map((v) => ({
@@ -981,7 +1153,7 @@ async function handlePlan(env: Env, limit: number, tenantId: string | null = nul
     success: true,
     mode: "plan",
     campaign: {
-      id: campaignId,
+      id: previewOnly ? null : campaignId,
       campaign_date: campaignDate,
       status: "planned",
       total_products: products.length,
@@ -1014,6 +1186,19 @@ async function handleSingle(
 
   const campaignId = req.campaignId || crypto.randomUUID();
   const campaignDate = today;
+  const cutoutImage = req.cutoutHash
+    ? await loadCachedCutout(env, tenantId, req.cutoutHash)
+    : null;
+  if (req.cutoutHash && !cutoutImage) {
+    return noStore(
+      {
+        success: false,
+        code: "cutout_cache_unavailable",
+        error: "The cached product cutout is unavailable. Prepare the product photo again.",
+      },
+      409,
+    );
+  }
   await ensureCampaign(env, campaignId, campaignDate, now, 1, 2, tenantId);
 
   const [occasion, brandLogoUrl, offerTexts] = await Promise.all([
@@ -1028,6 +1213,8 @@ async function handleSingle(
     occasion,
     brandLogoUrl,
     conditioningImage: req.conditioningImage ?? null,
+    cutoutImage,
+    dominantColors: req.dominantColors,
     tenantIndustry,
     tenantBrand,
     salesLine: product.description,
@@ -1071,14 +1258,40 @@ async function runGenerationBatch(
     mode: "basic" | "batch";
     products: EligibleProductRow[];
     requested: number;
+    campaignId?: string;
+    productCutouts?: ProductCutoutCacheRef[];
   },
 ): Promise<Response> {
-  const { mode, products, requested, tenantId, tenantIndustry, tenantBrand } = params;
+  const {
+    mode,
+    products,
+    requested,
+    tenantId,
+    tenantIndustry,
+    tenantBrand,
+    productCutouts,
+  } = params;
   const today = cairoToday();
   const now = Date.now();
-  const campaignId = crypto.randomUUID();
+  const campaignId = params.campaignId ?? crypto.randomUUID();
   const campaignDate = today;
   const selectedIds = products.map((product) => product.id);
+  const cutoutsByProduct = new Map(
+    (productCutouts ?? []).map((cutout) => [cutout.productId, cutout]),
+  );
+  if (params.campaignId) {
+    const plannedCampaign = await env.DB.prepare(
+      `SELECT id FROM campaigns WHERE id = ? ${tenantId ? "AND tenant_key_id = ?" : ""}`,
+    )
+      .bind(params.campaignId, ...(tenantId ? [tenantId] : []))
+      .first<{ id: string }>();
+    if (!plannedCampaign) {
+      return noStore(
+        { success: false, code: "campaign_not_found", error: "The planned campaign is unavailable." },
+        404,
+      );
+    }
+  }
 
   if (products.length === 0) {
     await env.DB.prepare(
@@ -1128,10 +1341,25 @@ async function runGenerationBatch(
 
   const statements: D1PreparedStatement[] = [];
   const creativesOut: Record<string, unknown>[] = [];
-  let runStageProvider: NanoBananaStageProvider = "studio-fallback";
-  const stageProvidersByProduct: Record<string, NanoBananaStageProvider> = {};
+  let runStageProvider: CampaignStageProvider = "studio-fallback";
+  const stageProvidersByProduct: Record<string, CampaignStageProvider> = {};
 
   for (const product of products) {
+    const cutoutRef = cutoutsByProduct.get(product.id);
+    const cutoutImage = cutoutRef
+      ? await loadCachedCutout(env, tenantId, cutoutRef.sourceHash)
+      : null;
+    if (cutoutRef && !cutoutImage) {
+      return noStore(
+        {
+          success: false,
+          code: "cutout_cache_unavailable",
+          error: "A cached product cutout is unavailable. Prepare the product photo again.",
+        },
+        409,
+      );
+    }
+
     for (const variantIndex of [1, 2] as VariantIndex[]) {
       const { creative, stageProvider } = await generateSlotCreative(env, product, variantIndex, {
         today,
@@ -1139,6 +1367,8 @@ async function runGenerationBatch(
         occasion,
         brandLogoUrl,
         conditioningImage: null,
+        cutoutImage,
+        dominantColors: cutoutRef?.dominantColors,
         tenantIndustry,
         tenantBrand,
         salesLine: product.description,
@@ -1146,7 +1376,7 @@ async function runGenerationBatch(
         offerText: offerTexts.get(product.id) ?? null,
       });
       creative.campaign_id = campaignId;
-      if (stageProvider === "nano-banana") runStageProvider = "nano-banana";
+      if (stageProvider !== "studio-fallback") runStageProvider = stageProvider;
       stageProvidersByProduct[product.id] = stageProvider;
 
       const ins = creative._insert as {
@@ -1199,27 +1429,47 @@ async function runGenerationBatch(
 
   const status = creativesOut.every((c) => c.success) ? "completed" : "completed_with_warnings";
 
+  const errorSummary =
+    selectedIds.length < requested
+      ? `Only ${selectedIds.length} eligible verified product(s) were available.`
+      : null;
   statements.unshift(
-    env.DB.prepare(
-      `INSERT INTO campaigns
-         (id, campaign_date, status, selected_product_ids, total_products,
-          total_images, started_at, completed_at, error_summary, created_at, tenant_key_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(
-      campaignId,
-      campaignDate,
-      status,
-      JSON.stringify(selectedIds),
-      selectedIds.length,
-      creativesOut.length,
-      now,
-      now,
-      selectedIds.length < requested
-        ? `Only ${selectedIds.length} eligible verified product(s) were available.`
-        : null,
-      now,
-      tenantId,
-    ),
+    params.campaignId
+      ? env.DB.prepare(
+          `UPDATE campaigns
+           SET campaign_date = ?, status = ?, selected_product_ids = ?, total_products = ?,
+               total_images = ?, started_at = ?, completed_at = ?, error_summary = ?
+           WHERE id = ? ${tenantId ? "AND tenant_key_id = ?" : ""}`,
+        ).bind(
+          campaignDate,
+          status,
+          JSON.stringify(selectedIds),
+          selectedIds.length,
+          creativesOut.length,
+          now,
+          now,
+          errorSummary,
+          campaignId,
+          ...(tenantId ? [tenantId] : []),
+        )
+      : env.DB.prepare(
+          `INSERT INTO campaigns
+             (id, campaign_date, status, selected_product_ids, total_products,
+              total_images, started_at, completed_at, error_summary, created_at, tenant_key_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          campaignId,
+          campaignDate,
+          status,
+          JSON.stringify(selectedIds),
+          selectedIds.length,
+          creativesOut.length,
+          now,
+          now,
+          errorSummary,
+          now,
+          tenantId,
+        ),
   );
 
   await env.DB.batch(statements);
@@ -1292,11 +1542,20 @@ async function handleBasic(
       mode: "basic",
       products: selection.products,
       requested: selection.products.length,
+      campaignId: req.campaignId,
+      productCutouts: req.productCutouts,
     });
   }
 
   const products = await selectEligibleProducts(env, req.count, ctx.tenantId);
-  return runGenerationBatch(env, { ...ctx, mode: "basic", products, requested: req.count });
+  return runGenerationBatch(env, {
+    ...ctx,
+    mode: "basic",
+    products,
+    requested: req.count,
+    campaignId: req.campaignId,
+    productCutouts: req.productCutouts,
+  });
 }
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
@@ -1397,7 +1656,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   };
 
   try {
-    if (mode.mode === "plan") return await handlePlan(env, mode.limit, scope.tenantId);
+    if (mode.mode === "plan") {
+      return await handlePlan(
+        env,
+        mode.limit,
+        scope.tenantId,
+        mode.productIds,
+        mode.previewOnly,
+      );
+    }
     if (mode.mode === "single") {
       return await handleSingle(env, mode, ctx.tenantId, ctx.tenantIndustry, ctx.tenantBrand);
     }

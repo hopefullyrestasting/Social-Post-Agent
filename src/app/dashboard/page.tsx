@@ -18,6 +18,7 @@ import {
 } from "@/lib/al-rahma/access-key";
 import { IDESIGN_STUDIO_CONFIG } from "@/lib/al-rahma/brand-core";
 import { downloadCreativePng, downloadCreativesZip, type ExportCreative } from "@/lib/al-rahma/export";
+import { prepareProductCutout } from "@/lib/al-rahma/productCutoutService";
 import {
   detectLanguage,
   languageFromLocale,
@@ -224,13 +225,47 @@ export default function DashboardPage() {
   }
   async function saveProductField(product: Product, patch: ProductPatch) { installAccessKeyFetch(); setError(""); try { const response = await fetch(`/api/db/products?id=${encodeURIComponent(product.id)}`, { method: "PATCH", headers: accessKeyHeaders({ "Content-Type": "application/json", Accept: "application/json" }), body: JSON.stringify(patch) }); const body = await readJson(response); if (!response.ok || body.success === false) throw new Error(failureMessage(body as ApiFailure, response.status, text("saveFailed"))); setNotice(text("saved")); setProducts((previous) => previous.map((item) => (item.id === product.id ? { ...item, ...patch } : item))); } catch (caught) { setError(caught instanceof Error ? caught.message : text("saveFailed")); } }
   async function generateAndDownload(body: Record<string, unknown>, retry = false) {
-    installAccessKeyFetch(); const selectedIds = Array.isArray(body.productIds) ? (body.productIds as unknown[]).filter((id): id is string => typeof id === "string") : []; const isSingle = selectedIds.length === 1;
+    installAccessKeyFetch(); let selectedIds = Array.isArray(body.productIds) ? (body.productIds as unknown[]).filter((id): id is string => typeof id === "string") : []; let isSingle = selectedIds.length === 1;
     setGenerating(true); setNotice(""); setError(""); setProgress({ phase: "preparing", detail: text("generationPreparing") }); if (!retry) setRetryBody(null);
     try {
+      let requestBody = body;
+      if (body.mode === "basic" && typeof body.campaignId !== "string") {
+        const planRequest = selectedIds.length > 0
+          ? { planOnly: true, previewOnly: true, productIds: selectedIds }
+          : { planOnly: true, previewOnly: true, limit: Number(body.count) || DEFAULT_COUNT };
+        const planResponse = await fetch("/api/db/campaigns/run", { method: "POST", headers: accessKeyHeaders({ "Content-Type": "application/json", Accept: "application/json" }), body: JSON.stringify(planRequest), cache: "no-store" });
+        const plan = await readJson<{ campaign?: { id?: string }; slots?: Array<{ productId?: string; image_url?: string | null }>; message?: string }>(planResponse);
+        if (!planResponse.ok || plan.success === false) {
+          const failed = plan as ApiFailure;
+          if (failed.code === "already_generated") { setLoading(true); setRefreshKey((value) => value + 1); }
+          throw new Error(failureMessage(failed, planResponse.status, text("saveFailed")));
+        }
+        const slotProducts = new Map<string, string>();
+        for (const slot of plan.slots ?? []) {
+          if (slot.productId && slot.image_url && !slotProducts.has(slot.productId)) {
+            slotProducts.set(slot.productId, slot.image_url);
+          }
+        }
+        if (slotProducts.size === 0) {
+          throw new Error(plan.message || text("generationFailedRetry"));
+        }
+        const productCutouts = [];
+        for (const [productId, imageUrl] of slotProducts) {
+          const cutout = await prepareProductCutout(imageUrl);
+          productCutouts.push({ productId, sourceHash: cutout.sourceHash, dominantColors: cutout.dominantColors });
+        }
+        selectedIds = [...slotProducts.keys()];
+        isSingle = selectedIds.length === 1;
+        requestBody = {
+          ...body,
+          productIds: selectedIds,
+          productCutouts,
+        };
+      }
       setProgress({ phase: "running", detail: isSingle ? text("generationSingleStatus") : `${text("generationBatchStatus")}…` });
-      const response = await fetch("/api/db/campaigns/run", { method: "POST", headers: accessKeyHeaders({ "Content-Type": "application/json", Accept: "application/json" }), body: JSON.stringify(body), cache: "no-store" });
+      const response = await fetch("/api/db/campaigns/run", { method: "POST", headers: accessKeyHeaders({ "Content-Type": "application/json", Accept: "application/json" }), body: JSON.stringify(requestBody), cache: "no-store" });
       const result = await readJson<CampaignResult>(response);
-      if (!response.ok || result.success === false) { const failed = result as ApiFailure; if (failed.code === "already_generated") { setLoading(true); setRefreshKey((value) => value + 1); } if (failed.code === "generation_rate_limited") { const seconds = Math.max(1, Number((failed as ApiFailure & { retry_after_seconds?: number }).retry_after_seconds) || 1); setRetryBody(body); setProgress({ phase: "busy", detail: `${failed.error || text("generationBusy")} · ${text("generationBusy")} ${seconds} ${text("generationSeconds")}`, retryAfterSeconds: seconds }); return; } throw new Error(failed.code === "already_generated" || language === "en" ? failureMessage(failed, response.status, text("saveFailed")) : text("generationFailedRetry")); }
+      if (!response.ok || result.success === false) { const failed = result as ApiFailure; if (failed.code === "already_generated") { setLoading(true); setRefreshKey((value) => value + 1); } if (failed.code === "generation_rate_limited") { const seconds = Math.max(1, Number((failed as ApiFailure & { retry_after_seconds?: number }).retry_after_seconds) || 1); setRetryBody(requestBody); setProgress({ phase: "busy", detail: `${failed.error || text("generationBusy")} · ${text("generationBusy")} ${seconds} ${text("generationSeconds")}`, retryAfterSeconds: seconds }); return; } throw new Error(failed.code === "already_generated" || language === "en" ? failureMessage(failed, response.status, text("saveFailed")) : text("generationFailedRetry")); }
       const creatives = Array.isArray(result.creatives) ? result.creatives : [];
       if (creatives.length > 0) { const stamp = currentTimestamp(); setCampaigns((previous) => [{ id: result.generation?.campaignId || `pending-${stamp}`, status: "completed", total_images: creatives.length, creatives: creatives.map((creative, index): GalleryCreative => ({ id: creative.id || `pending-${stamp}-${index}`, product_id: creative.product_id || selectedIds[index] || "", campaign_id: result.generation?.campaignId ?? null, variant_number: creative.variant_number ?? index + 1, image_url: creative.image_url ?? null, svg: creative.svg ?? null, product_name_arabic: creative.product_name_arabic ?? null })) }, ...previous]); await downloadCreativesZip(creatives, `${IDESIGN_STUDIO_CONFIG.exportSlug}-${stamp}.zip`); }
       setNotice(`${text("generationDone")} ${creatives.length}`); setProgress({ phase: "complete", detail: text("generationComplete") }); setRetryBody(null); setLoading(true); setRefreshKey((value) => value + 1);
@@ -348,7 +383,7 @@ export default function DashboardPage() {
           </section>
         </section>
 
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-blue-100 py-6 text-xs text-slate-500"><p className="flex items-center gap-2"><IDMark small /> {IDESIGN_STUDIO_CONFIG.productName} {IDESIGN_STUDIO_CONFIG.tagline}</p><p className="flex flex-wrap gap-3"><a href={IDESIGN_STUDIO_CONFIG.websiteUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.websiteLabel}</a><a href={IDESIGN_STUDIO_CONFIG.emailUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.email}</a><a href={IDESIGN_STUDIO_CONFIG.whatsappUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.phoneLabel}</a></p><p className="w-full text-[10px] text-slate-400" dir="ltr">build {process.env.NEXT_PUBLIC_BUILD_COMMIT}</p></footer>
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-blue-100 py-6 text-xs text-slate-500"><p className="flex items-center gap-2"><IDMark small /> {IDESIGN_STUDIO_CONFIG.productName} {IDESIGN_STUDIO_CONFIG.tagline}</p><p className="flex flex-wrap gap-3"><a href={IDESIGN_STUDIO_CONFIG.websiteUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.websiteLabel}</a><a href={IDESIGN_STUDIO_CONFIG.emailUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.email}</a><a href={IDESIGN_STUDIO_CONFIG.whatsappUrl} className="text-blue-700 underline" dir="ltr">{IDESIGN_STUDIO_CONFIG.phoneLabel}</a></p><p className="w-full text-[10px] text-slate-400" dir="ltr">build {process.env.NEXT_PUBLIC_BUILD_COMMIT}</p><details className="w-full text-slate-600" dir={direction}><summary className="cursor-pointer font-semibold text-blue-700 underline">{text("openSourceNotices")}</summary><p className="mt-2">{text("openSourceNotice")}</p><p className="mt-2 flex flex-wrap gap-3"><a href="https://github.com/hopefullyrestasting/Social-Post-Agent" target="_blank" rel="noreferrer" className="text-blue-700 underline">{text("correspondingSource")}</a><a href="https://github.com/imgly/background-removal-js/blob/main/LICENSE.md" target="_blank" rel="noreferrer" className="text-blue-700 underline">{text("licenseText")}</a></p></details></footer>
 
         {allCreatives.length > 0 ? (
           <section id="full-creatives-gallery" className="scroll-mt-4">

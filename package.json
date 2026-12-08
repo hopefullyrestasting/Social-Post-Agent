@@ -2,7 +2,7 @@
   "name": "social-post-agent",
   "version": "1.0.0",
   "description": "PostCraft by iDesign — a multi-tenant RTL/LTR social product showcase studio.",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -10,11 +10,13 @@
     "start": "next start",
     "lint": "eslint src functions",
     "typecheck": "tsc --noEmit",
-    "test": "tsx scripts/test-al-rahma-pipeline.ts && tsx scripts/test-db-api.ts && tsx scripts/test-basic-studio.ts && tsx scripts/test-phase16.ts && tsx scripts/test-multi-tenant-phase4.ts && tsx scripts/test-vision-layout.ts && tsx scripts/test-provision-copy.ts && tsx scripts/test-design-rules-compliance.ts && tsx scripts/test-admin-scale.ts && tsx scripts/test-tenant-provisioning-locale.ts && tsx scripts/test-locale-direction.ts && tsx scripts/test-hero-resolver.ts"
+    "test": "tsx scripts/test-ad-creative-pipeline.ts && tsx scripts/test-al-rahma-pipeline.ts && tsx scripts/test-db-api.ts && tsx scripts/test-basic-studio.ts && tsx scripts/test-phase16.ts && tsx scripts/test-multi-tenant-phase4.ts && tsx scripts/test-vision-layout.ts && tsx scripts/test-provision-copy.ts && tsx scripts/test-design-rules-compliance.ts && tsx scripts/test-admin-scale.ts && tsx scripts/test-tenant-provisioning-locale.ts && tsx scripts/test-locale-direction.ts && tsx scripts/test-hero-resolver.ts"
   },
   "dependencies": {
+    "@imgly/background-removal": "^1.7.0",
     "jszip": "^3.10.2",
     "next": "16.4.6",
+    "onnxruntime-web": "^1.21.0",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "xlsx": "^0.18.5",

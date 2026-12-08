@@ -430,6 +430,18 @@ class CampaignStatement {
 
   async first<T>(): Promise<T | null> {
     this.database.calls.push({ sql: this.sql, values: this.values });
+    if (
+      this.sql.includes("FROM products p") &&
+      this.sql.includes("JOIN product_assets pa") &&
+      this.sql.includes("p.verification_status = 'verified'") &&
+      this.sql.includes("p.id = ?")
+    ) {
+      return (
+        (this.database.eligibleProducts.find(
+          (product) => product.id === this.values[0],
+        ) as T | undefined) ?? null
+      );
+    }
     if (this.sql.includes("FROM product_promotions") && this.sql.includes("product_id = ?")) {
       return null;
     }
@@ -749,12 +761,32 @@ async function testCampaignEndpoints() {
   assert.equal(emptyRes.status, 200);
   assert.equal((emptyBody.campaign as { status: string }).status, "empty");
   assert.equal((emptyBody.creatives as unknown[]).length, 0);
+
+  const previewDb = new CampaignDatabase();
+  previewDb.eligibleProducts = runDb.eligibleProducts.slice(0, 1);
+  const previewRes = await runCampaign(
+    context(
+      previewDb as unknown as MockDatabase,
+      "https://example.test/api/db/campaigns/run",
+      {
+        method: "POST",
+        body: JSON.stringify({ planOnly: true, previewOnly: true, limit: 1 }),
+      },
+    ),
+  );
+  const previewBody = await json(previewRes);
+  assert.equal(previewRes.status, 200);
+  assert.equal((previewBody.slots as unknown[]).length, 2);
+  assert.equal(
+    previewDb.calls.some((call) => call.sql.includes("INSERT INTO campaigns")),
+    false,
+    "A product selection preview must not leave a planned campaign behind.",
+  );
 }
 
 /**
- * Authorized reference-conditioned compositing wiring: when Workers AI returns
- * a reference edit, the campaign records it as containing the real product and
- * the SVG overlay must not paste a second flat packshot.
+ * Deterministic plate wiring: campaign composition keeps the transparent
+ * product cutout intact and the SVG overlay must not paste a second packshot.
  */
 async function testCompositeCampaignWiring() {
   const db = new CampaignDatabase();
@@ -776,20 +808,13 @@ async function testCompositeCampaignWiring() {
 
   const models: string[] = [];
   const aiEnv = {
-    ALLOW_GENERATIVE_PRODUCT: "on",
     HERO_RESOLVE: "off",
     AI: {
       run: async (model: string, input: Record<string, unknown>) => {
         models.push(model);
-        if (model === "@cf/black-forest-labs/flux-2-klein-4b") {
-          const multipart = input.multipart as
-            | { body?: ReadableStream }
-            | undefined;
-          assert.ok(
-            multipart?.body,
-            "Composite editing must send the authentic packshot as multipart input_image_0.",
-          );
-        }
+        assert.equal(input.width, 768);
+        assert.equal(input.height, 1280);
+        assert.equal(input.num_steps, 4);
         return { image: TINY_PNG_BASE64 };
       },
     },
@@ -799,14 +824,32 @@ async function testCompositeCampaignWiring() {
     context(
       db as unknown as MockDatabase,
       "https://example.test/api/db/campaigns/run",
-      { method: "POST", body: JSON.stringify({ limit: 1 }) },
-      aiEnv,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          campaignId: "campaign-cutout",
+          productId: "p-composite",
+          variantIndex: 1,
+          cutoutHash: "a".repeat(64),
+          dominantColors: ["#123456", "#ABCDEF", "#AABBCC"],
+        }),
+      },
+      {
+        ...aiEnv,
+        PRODUCT_ASSETS: {
+          get: async (key: string) => {
+            assert.equal(key, `cutouts/legacy/${"a".repeat(64)}.png`);
+            const bytes = Buffer.from(TINY_PNG_BASE64, "base64");
+            return { arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+          },
+        },
+      },
     ),
   );
   const body = await json(res);
   assert.equal(res.status, 200, JSON.stringify(body));
 
-  const creatives = body.creatives as {
+  const creative = body.creative as {
     ai_composite?: boolean;
     contains_product?: boolean;
     used_reference?: boolean;
@@ -820,34 +863,30 @@ async function testCompositeCampaignWiring() {
       backgroundOnly?: boolean;
       stagedProduct?: boolean;
     };
-  }[];
-  assert.equal(creatives.length, 2);
-
-  for (const creative of creatives) {
-    assert.equal(creative.ai_composite, true, "Provider image must be recorded as an AI composite.");
-    assert.equal(creative.contains_product, true);
-    assert.equal(creative.used_reference, true);
-    assert.equal(creative.composite_provider, "workers-ai-img2img");
-    assert.equal(creative.artDirection?.aiComposite, true);
-    assert.equal(creative.artDirection?.containsProduct, true);
-    assert.equal(creative.artDirection?.usedReference, true);
-    assert.equal(creative.artDirection?.compositeProvider, "workers-ai-img2img");
-    assert.equal(creative.artDirection?.backgroundOnly, false);
-    assert.equal(creative.artDirection?.stagedProduct, true);
-    assert.ok(String(creative.svg).includes('data-ai-composite="true"'));
-    assert.equal(
-      String(creative.svg).includes('id="packshot-hero"'),
-      false,
-      "A composite must not be duplicated by a flat SVG packshot.",
-    );
-    assert.ok(
-      String(creative.svg).includes("url(#headline-gold-gradient)") ||
-        String(creative.svg).includes("url(#metallic-gold-gradient)"),
-      "Metallic gold typography must render over the composite.",
-    );
-  }
-
-  assert.ok(models.includes("@cf/black-forest-labs/flux-2-klein-4b"));
+  };
+  assert.ok(creative);
+  assert.equal(creative.ai_composite, true, "Generated background plate must be recorded as an AI composite.");
+  assert.equal(creative.contains_product, true);
+  assert.equal(creative.used_reference, false, "The product pixels are composited locally, not sent as a model reference.");
+  assert.equal(creative.composite_provider, "workers-ai-flux");
+  assert.equal(creative.artDirection?.aiComposite, true);
+  assert.equal(creative.artDirection?.containsProduct, true);
+  assert.equal(creative.artDirection?.usedReference, false);
+  assert.equal(creative.artDirection?.compositeProvider, "workers-ai-flux");
+  assert.equal(creative.artDirection?.backgroundOnly, false);
+  assert.equal(creative.artDirection?.stagedProduct, true);
+  assert.ok(String(creative.svg).includes('data-ai-composite="true"'));
+  assert.equal(
+    String(creative.svg).includes('id="packshot-hero"'),
+    false,
+    "A composite must not be duplicated by a flat SVG packshot.",
+  );
+  assert.ok(
+    String(creative.svg).includes("url(#headline-gold-gradient)") ||
+      String(creative.svg).includes("url(#metallic-gold-gradient)"),
+    "Metallic gold typography must render over the composite.",
+  );
+  assert.ok(models.includes("@cf/black-forest-labs/flux-1-schnell"));
 }
 
 const TINY_PNG_BASE64 =
@@ -1961,7 +2000,7 @@ async function run() {
   await testVisionEndpoints();
   await testCommitMatchEndpoint();
 
-  // --- Lightweight client guard (server-side bg removal) --------------------
+  // --- Lazy-loaded browser cutout dependency contract ------------------------
   const repoRoot = process.cwd();
   const pkgJson = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
     dependencies?: Record<string, string>;
@@ -1969,11 +2008,13 @@ async function run() {
   };
   assert.equal(
     Boolean(pkgJson.dependencies?.["@imgly/background-removal"] || pkgJson.devDependencies?.["@imgly/background-removal"]),
-    false,
-    "@imgly/background-removal must not be present in package dependencies.",
+    true,
+    "@imgly/background-removal must be declared as an application dependency.",
   );
   const exportSource = readFileSync(join(repoRoot, "src/lib/al-rahma/export.ts"), "utf8");
   assert.equal(exportSource.includes("@imgly/background-removal"), false, "Client export must not import @imgly/background-removal.");
+  const cutoutSource = readFileSync(join(repoRoot, "src/lib/al-rahma/productCutoutService.ts"), "utf8");
+  assert.match(cutoutSource, /await import\("@imgly\/background-removal"\)/, "Background removal must be lazy-loaded.");
 
   console.log(
     "D1 API tests passed: pagination, filters, validation, stats, brands, research, ingest, admin auth 401/unconfigured-preview, promos, 48h calendar, bulk ingest, sequential non-repeating campaign selection + verified primary assets, product asset upload (R2/embedded, cutout fallback, grounded claims, filename matching), smart vision matching (Gemini, Workers AI, label and filename fallbacks), commit-match (verified primary image, BRIA cutout, provenance), socialCaption, and batch run/persistence.",

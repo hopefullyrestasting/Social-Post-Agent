@@ -97,6 +97,7 @@ const en = {
   accessKey: "Access key", accessKeyPlaceholder: "Enter your annual access key", applyKey: "Save / Apply", keyStatus: "Key", brandStatus: "Brand", keyRequired: "Enter and apply your access key first.", accessKeyInvalid: "The access key is invalid or expired. Update it to continue.", accessKeySaved: "Access key saved and applied.", manageKey: "Manage key",
   brandSetupTitle: "One-time brand setup", brandSetupHint: "Enter your company name and industry once. Saving locks the identity, enables generation immediately, and cannot be changed later.", brandSetupRequired: "Complete one-time brand setup before generating.", brandName: "Brand / company name", industry: "Industry / business category", logoUrl: "Logo URL (optional)", logoFile: "Logo file (optional)", logoFileHint: "Upload a logo from your phone or computer: PNG, JPEG, WebP or SVG.", logoUploading: "Uploading logo...", logoUploaded: "Logo uploaded and ready to save.", logoUploadFailed: "Logo upload failed. Try a smaller file.", logoRemove: "Remove uploaded logo", provisionedDefaults: "Brand and support details were prefilled from your key setup.", contactInfo: "Contact info (optional)", lockBrand: "Lock Brand & Save (One-Time)", lockingBrand: "Locking...", brandLocked: "Brand locked. Creative generation is enabled.",
   productLibrary: "Product library", selectedProduct: "Selected product", selectProductPrompt: "Choose a product from the library to review its details or generate designs.",
+  openSourceNotices: "Open-source notices", openSourceNotice: "This application, including @imgly/background-removal, is distributed under AGPL-3.0. It is provided without warranty; recipients may redistribute the covered software under that license.", correspondingSource: "Corresponding source code", licenseText: "AGPL-3.0 license",
 } as const;
 
 type Dictionary = Record<keyof typeof en, string>;
@@ -117,7 +118,56 @@ const fr = dictionary({ language: "Langue", home: "Accueil", support: "Assistanc
 const de = dictionary({ language: "Sprache", home: "Startseite", support: "Chat-Support", title: "PostCraft", products: "Produktliste", count: "Anzahl", generateNext: "Nächste generieren (je 2)", generateSelected: "Auswahl generieren (je 2)", generating: "Wird generiert...", productName: "Produktname", price: "Preis", offer: "Angebot", generated: "Generiert", remaining: "Ausstehend", generateAgain: "Erneut generieren", empty: "Noch keine Produkte. Bilder hochladen.", upload: "Produktbilder hochladen", uploading: "Wird hochgeladen...", saved: "Gespeichert.", saveFailed: "Produkt konnte nicht gespeichert werden.", generatedCreativesTitle: "Generierte Designs", downloadImage: "Bild herunterladen", downloadAllZip: "Alle herunterladen (ZIP)", accessKey: "Zugangsschlüssel", applyKey: "Speichern / Anwenden", manageKey: "Schlüssel verwalten", brandName: "Marken- / Firmenname", industry: "Branche / Geschäftskategorie", lockBrand: "Marke sperren und speichern", brandLocked: "Marke gesperrt. Kreative Generierung ist aktiviert.", productLibrary: "Produktbibliothek", selectedProduct: "Ausgewähltes Produkt", selectProductPrompt: "Wählen Sie ein Produkt aus der Bibliothek, um Details zu prüfen oder Designs zu erstellen." });
 const zh = dictionary({ language: "语言", home: "首页", support: "在线客服", title: "PostCraft", products: "产品列表", count: "数量", generateNext: "生成接下来 (每个 2 张)", generateSelected: "生成所选 (每个 2 张)", generating: "正在生成...", productName: "产品名称", price: "价格", offer: "优惠", generated: "已生成", remaining: "待生成", generateAgain: "重新生成", empty: "暂无产品。请上传图片开始。", upload: "上传产品图片", uploading: "正在上传...", saved: "已保存。", saveFailed: "无法保存产品。", generatedCreativesTitle: "已生成的设计", downloadImage: "下载图片", downloadAllZip: "全部下载 (ZIP)", accessKey: "访问密钥", applyKey: "保存 / 应用", manageKey: "管理密钥", brandName: "品牌 / 公司名称", industry: "行业 / 业务类别", lockBrand: "锁定品牌并保存", brandLocked: "品牌已锁定，创意生成已启用。", productLibrary: "产品库", selectedProduct: "所选产品", selectProductPrompt: "从产品库中选择产品以查看详情或生成设计。" });
 
-export const I18N: Record<LanguageCode, Dictionary> = { ar, en, ms, fr, de, zh };
+const openSourceCopy: Record<
+  LanguageCode,
+  Pick<Dictionary, "openSourceNotices" | "openSourceNotice" | "correspondingSource" | "licenseText">
+> = {
+  ar: {
+    openSourceNotices: "إشعارات البرامج مفتوحة المصدر",
+    openSourceNotice: "يُوزَّع هذا التطبيق، بما في ذلك @imgly/background-removal، بموجب AGPL-3.0. يُقدَّم دون ضمان، ويجوز للمستلمين إعادة توزيع البرنامج المشمول وفقًا لذلك الترخيص.",
+    correspondingSource: "الشيفرة المصدرية المقابلة",
+    licenseText: "ترخيص AGPL-3.0",
+  },
+  en: {
+    openSourceNotices: en.openSourceNotices,
+    openSourceNotice: en.openSourceNotice,
+    correspondingSource: en.correspondingSource,
+    licenseText: en.licenseText,
+  },
+  ms: {
+    openSourceNotices: "Notis sumber terbuka",
+    openSourceNotice: "Aplikasi ini, termasuk @imgly/background-removal, diedarkan di bawah AGPL-3.0. Perisian ini disediakan tanpa jaminan; penerima boleh mengedarkan semula perisian yang diliputi di bawah lesen tersebut.",
+    correspondingSource: "Kod sumber yang sepadan",
+    licenseText: "Lesen AGPL-3.0",
+  },
+  fr: {
+    openSourceNotices: "Mentions des logiciels libres",
+    openSourceNotice: "Cette application, y compris @imgly/background-removal, est distribuée sous AGPL-3.0. Le logiciel est fourni sans garantie ; les destinataires peuvent redistribuer le logiciel couvert selon cette licence.",
+    correspondingSource: "Code source correspondant",
+    licenseText: "Licence AGPL-3.0",
+  },
+  de: {
+    openSourceNotices: "Hinweise zu Open-Source-Software",
+    openSourceNotice: "Diese Anwendung einschließlich @imgly/background-removal wird unter AGPL-3.0 verbreitet. Die Software wird ohne Gewährleistung bereitgestellt; Empfänger dürfen die erfasste Software unter dieser Lizenz weitergeben.",
+    correspondingSource: "Zugehöriger Quellcode",
+    licenseText: "AGPL-3.0-Lizenz",
+  },
+  zh: {
+    openSourceNotices: "开源软件声明",
+    openSourceNotice: "本应用（包括 @imgly/background-removal）依据 AGPL-3.0 许可分发。软件不提供任何保证；接收者可依据该许可重新分发所涵盖的软件。",
+    correspondingSource: "对应源代码",
+    licenseText: "AGPL-3.0 许可",
+  },
+};
+
+export const I18N: Record<LanguageCode, Dictionary> = {
+  ar: { ...ar, ...openSourceCopy.ar },
+  en: { ...en, ...openSourceCopy.en },
+  ms: { ...ms, ...openSourceCopy.ms },
+  fr: { ...fr, ...openSourceCopy.fr },
+  de: { ...de, ...openSourceCopy.de },
+  zh: { ...zh, ...openSourceCopy.zh },
+};
 export function languageDirection(code: LanguageCode): TextDirection {
   return LANGUAGES.find((language) => language.code === code)?.dir ?? "ltr";
 }

@@ -10,6 +10,10 @@ import {
   getCreativeSvg,
   type ExportCreative,
 } from "@/lib/al-rahma/export";
+import {
+  prepareProductCutout,
+  type ProductCutoutResult,
+} from "@/lib/al-rahma/productCutoutService";
 
 type CompositeAttempt = {
   provider: string;
@@ -198,17 +202,6 @@ function groupByProduct(creatives: CampaignCreative[]) {
   return Array.from(groups.entries());
 }
 
-async function loadImageElement(src: string): Promise<HTMLImageElement> {
-  return await new Promise<HTMLImageElement>((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.decoding = "async";
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("failed to load image"));
-    img.src = src;
-  });
-}
-
 /**
  * Build a 768x1344 (9:16) conditioning canvas for reference-conditioned img2img:
  * neutral studio backdrop with the BRIA cutout placed centered-bottom in the
@@ -216,81 +209,6 @@ async function loadImageElement(src: string): Promise<HTMLImageElement> {
  * contact bar. The model paints the outdoor/editorial environment around the
  * authentic bottle while the prompt enforces label/geometry preservation.
  */
-function shouldUseProxy(imageUrl: string): boolean {
-  if (typeof imageUrl !== "string") return false;
-  try {
-    const url = new URL(imageUrl);
-    // Use proxy for external hosts that may block CORS (penduline.com, cdn.parfoom.com, etc.)
-    const blockedHosts = ["penduline.com", "cdn.parfoom.com"];
-    return blockedHosts.some((h) => url.hostname.endsWith(h));
-  } catch {
-    return false;
-  }
-}
-
-async function buildConditioningCanvas(
-  sourceImageUrl: string,
-  cutoutDataUrl?: string | null,
-): Promise<string | null> {
-  if (typeof document === "undefined") return null;
-  try {
-    const cutout =
-      cutoutDataUrl ||
-      await (async () => {
-        try {
-          const effectiveUrl = shouldUseProxy(sourceImageUrl)
-            ? `/api/ai/proxy-image?url=${encodeURIComponent(sourceImageUrl)}`
-            : sourceImageUrl;
-          const res = await fetch("/api/ai/remove-bg", {
-            method: "POST",
-            headers: adminWriteHeaders({ "Content-Type": "application/json", Accept: "application/json" }),
-            body: JSON.stringify({ imageUrl: effectiveUrl }),
-          });
-          const body = (await res.json()) as { success?: boolean; cutout?: string };
-          return body.success && typeof body.cutout === "string" ? body.cutout : null;
-        } catch {
-          return null;
-        }
-      })();
-
-    const img = await loadImageElement(cutout || sourceImageUrl);
-    const W = 768;
-    const H = 1344;
-    const canvas = document.createElement("canvas");
-    canvas.width = W;
-    canvas.height = H;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-
-    // Neutral studio background (prompt-guided outdoor scene remains the fallback path).
-    const bg = ctx.createLinearGradient(0, 0, 0, H);
-    bg.addColorStop(0, "#f8fafc");
-    bg.addColorStop(0.55, "#ffffff");
-    bg.addColorStop(1, "#eef2f7");
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, W, H);
-
-    // Soft grounding ellipse in lower hero zone.
-    ctx.fillStyle = "rgba(148,163,184,0.22)";
-    ctx.beginPath();
-    ctx.ellipse(W / 2, Math.round(H * 0.82), Math.round(W * 0.28), Math.round(H * 0.03), 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Place cutout centered-bottom: occupy ~58% of height, bottom near 86%.
-    const targetH = Math.round(H * 0.58);
-    const scale = targetH / Math.max(1, img.naturalHeight || img.height || 1);
-    const drawW = Math.round((img.naturalWidth || img.width || 1) * scale);
-    const drawH = targetH;
-    const dx = Math.round((W - drawW) / 2);
-    const dy = Math.round(H * 0.86 - drawH);
-    ctx.drawImage(img, dx, dy, drawW, drawH);
-
-    return canvas.toDataURL("image/png");
-  } catch {
-    return null;
-  }
-}
-
 function CreativeCard({
   creative,
   label,
@@ -570,7 +488,7 @@ export default function CampaignGallery() {
   async function runSingleSlot(
     slot: PlanSlot,
     campaignId: string,
-    conditioningImage: string | null,
+    cutout: ProductCutoutResult,
   ): Promise<CampaignCreative> {
     const response = await fetch("/api/db/campaigns/run", {
       method: "POST",
@@ -582,7 +500,8 @@ export default function CampaignGallery() {
         campaignId,
         productId: slot.productId,
         variantIndex: slot.variantIndex,
-        ...(conditioningImage ? { conditioningImage } : {}),
+        cutoutHash: cutout.sourceHash,
+        dominantColors: cutout.dominantColors,
       }),
       cache: "no-store",
     });
@@ -660,24 +579,38 @@ export default function CampaignGallery() {
       ]);
 
       const failures: SlotFailure[] = [];
-      const conditioningCache = new Map<string, string | null>();
+      const cutoutCache = new Map<string, ProductCutoutResult>();
 
       for (let i = 0; i < slots.length; i++) {
         const slot = slots[i];
         setProgress(`جاري تصميم الإعلان ${i + 1} من ${total}…`);
 
-        // Build conditioning canvas (768x1344, BRIA cutout at center-bottom) once per product.
-        let conditioning: string | null = conditioningCache.get(slot.productId) ?? null;
-        if (!conditioningCache.has(slot.productId)) {
-          conditioning = await buildConditioningCanvas(slot.image_url);
-          conditioningCache.set(slot.productId, conditioning);
+        let cutout = cutoutCache.get(slot.productId);
+        if (!cutout) {
+          try {
+            cutout = await prepareProductCutout(slot.image_url);
+            cutoutCache.set(slot.productId, cutout);
+          } catch (cutoutError) {
+            failures.push({
+              slot: slot.slot,
+              productId: slot.productId,
+              variantIndex: slot.variantIndex,
+              product_name_arabic: slot.product_name_arabic,
+              error:
+                cutoutError instanceof Error
+                  ? cutoutError.message
+                  : "تعذر تجهيز قصاصة شفافة للمنتج.",
+            });
+            setSlotFailures([...failures]);
+            continue;
+          }
         }
 
         let creative: CampaignCreative | null = null;
         let lastErr = "";
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            creative = await runSingleSlot(slot, campaignId, conditioning);
+            creative = await runSingleSlot(slot, campaignId, cutout);
             break;
           } catch (e) {
             lastErr = e instanceof Error ? e.message : "فشل غير معروف";

@@ -441,7 +441,7 @@ function walk(directory: string): string[] {
 const normalized = (file: string) => relative(repoRoot, file).split("\\").join("/");
 
 (async () => {
-// --- Server-side background removal (lightweight client, cloud/server processing) ---
+// --- Browser background removal (loaded only when a product is generated) ---
 
 const pkgJson = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
   dependencies?: Record<string, string>;
@@ -449,17 +449,22 @@ const pkgJson = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"))
 };
 assert.equal(
   Boolean(pkgJson.dependencies?.["@imgly/background-removal"] || pkgJson.devDependencies?.["@imgly/background-removal"]),
-  false,
-  "@imgly/background-removal must not be present in package dependencies (client must stay lightweight).",
+  true,
+  "@imgly/background-removal must be installed for the browser cutout stage.",
 );
 
 const clientSrcOffenders = walk(join(repoRoot, "src")).filter((file) =>
-  readFileSync(file, "utf8").includes("@imgly/background-removal"),
+  readFileSync(file, "utf8").includes('import("@imgly/background-removal")'),
 );
 assert.deepEqual(
   clientSrcOffenders.map((f) => normalized(f)),
-  [],
-  "Client src must not import @imgly/background-removal.",
+  ["src/lib/al-rahma/productCutoutService.ts"],
+  "Background removal must stay isolated to the product cutout service.",
+);
+assert.match(
+  readFileSync(join(repoRoot, "src/lib/al-rahma/productCutoutService.ts"), "utf8"),
+  /await import\("@imgly\/background-removal"\)/,
+  "Background removal must be lazy-loaded only when a cutout is needed.",
 );
 
 // Fallback behavior: no AI provider / no remove.bg key and unreachable source -> null (caller falls back to original URL)
